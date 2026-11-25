@@ -1,0 +1,72 @@
+<script lang="ts">
+  import { assetUrl, type Photo } from "$lib/api";
+
+  let {
+    photo,
+    onclick,
+  }: { photo: Photo; onclick?: () => void } = $props();
+
+  let failedPath = $state<string | null>(null);
+
+  let broken = $derived(!photo.exists || failedPath === photo.path);
+</script>
+
+{#if broken}
+  <div class="thumb broken" title={`${photo.path} (missing)`}>
+    <span class="icon" aria-hidden="true">⛌</span>
+    <span class="caption">Missing file</span>
+  </div>
+{:else}
+  <button class="thumb" type="button" {onclick} title={photo.path}>
+    <img
+      src={assetUrl(photo.path)}
+      alt={photo.fileName}
+      onerror={() => (failedPath = photo.path)}
+    />
+  </button>
+{/if}
+
+<style>
+  .thumb {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    background: #ece7db;
+    cursor: pointer;
+    overflow: hidden;
+    color: var(--muted);
+  }
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .broken {
+    background: repeating-linear-gradient(
+      45deg,
+      #f2ede2,
+      #f2ede2 8px,
+      #ebe5d7 8px,
+      #ebe5d7 16px
+    );
+    cursor: default;
+  }
+
+  .icon {
+    font-size: 1.1rem;
+  }
+
+  .caption {
+    font-size: 0.68rem;
+    font-weight: 600;
+  }
+</style>
