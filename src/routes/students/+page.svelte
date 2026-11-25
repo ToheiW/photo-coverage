@@ -10,6 +10,7 @@
   let query = $state("");
   let sort = $state<"asc" | "desc">("asc");
   let formOpen = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
 
   async function reload() {
     try {
@@ -23,6 +24,21 @@
   }
 
   onMount(reload);
+
+  function onkeydown(event: KeyboardEvent) {
+    if (formOpen || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "n") {
+      event.preventDefault();
+      formOpen = true;
+    } else if (key === "f") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    }
+  }
 
   let visible = $derived.by(() => {
     const needle = query.trim().toLowerCase();
@@ -38,6 +54,8 @@
   });
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="page-head">
   <div>
     <h1>Students</h1>
@@ -47,7 +65,12 @@
     </p>
   </div>
   <div class="actions">
-    <button class="btn primary" type="button" onclick={() => (formOpen = true)}>
+    <button
+      class="btn primary"
+      type="button"
+      title="New student (⌘N)"
+      onclick={() => (formOpen = true)}
+    >
       New student
     </button>
   </div>
@@ -58,7 +81,7 @@
 {/if}
 
 {#if loading}
-  <p class="muted">Loading students…</p>
+  <p class="muted">Loading…</p>
 {:else if students.length === 0}
   <div class="empty">
     <p>No students yet.</p>
@@ -72,6 +95,8 @@
       class="search"
       type="search"
       placeholder="Search by name"
+      title="Search by name (⌘F)"
+      bind:this={searchInput}
       bind:value={query}
     />
     <label class="sort">

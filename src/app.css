@@ -13,6 +13,9 @@
   --danger: #ab432b;
   --danger-soft: #fbe8e2;
   --radius: 14px;
+  --motion: 170ms;
+  --motion-fast: 140ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
   --shadow: 0 1px 2px rgba(34, 38, 31, 0.05), 0 10px 24px rgba(34, 38, 31, 0.06);
   font-family:
     -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -233,4 +236,14 @@ textarea:focus {
   display: flex;
   align-items: center;
   gap: 0.6rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

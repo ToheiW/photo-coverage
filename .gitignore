@@ -12,3 +12,6 @@ vite.config.ts.timestamp-*
 # Local scratch output
 /.screenshots
 *.log
+
+# Face weights are large binaries; see tools/face-eval/models/NOTICE.md
+tools/face-eval/models/*.onnx

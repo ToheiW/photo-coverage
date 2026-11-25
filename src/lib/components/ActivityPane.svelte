@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
+  import { fade } from "svelte/transition";
   import { goto } from "$app/navigation";
+  import { save } from "@tauri-apps/plugin-dialog";
   import {
     api,
     errorMessage,
@@ -8,13 +10,15 @@
     type RosterEntry,
   } from "$lib/api";
   import { onFileDrop } from "$lib/dragDrop";
-  import { formatDate } from "$lib/utils";
+  import { formatDate, isTypingTarget } from "$lib/utils";
   import Avatar from "./Avatar.svelte";
   import CoverageBadge from "./CoverageBadge.svelte";
   import Modal from "./Modal.svelte";
   import ActivityForm from "./ActivityForm.svelte";
   import RosterEditor from "./RosterEditor.svelte";
   import PhotoPile from "./PhotoPile.svelte";
+  import PhotoSort from "./PhotoSort.svelte";
+  import FaceTray from "./FaceTray.svelte";
 
   let { activityId }: { activityId: number } = $props();
 
@@ -30,6 +34,80 @@
   let dragging = $state(false);
   let applyingTags = $state(false);
   let notice = $state("");
+  let photosMode = $state<"tag" | "sort">("tag");
+  let popped = $state<number[]>([]);
+  let exporting = $state(false);
+  let exportNotice = $state("");
+  let exportError = $state("");
+  let focusPhotoId = $state<number | null>(null);
+  let opened = false;
+  let faceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const popTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+  onDestroy(() => {
+    if (faceTimer) clearTimeout(faceTimer);
+  });
+
+  function scheduleFacePoll() {
+    if (faceTimer) clearTimeout(faceTimer);
+    faceTimer = setTimeout(() => void pollFaces(), 800);
+  }
+
+  async function pollFaces() {
+    if (!detail) return;
+    try {
+      const faces = await api.getFaceActivity(activityId);
+      if (!detail) return;
+      detail.faces = faces;
+      if (faces.job.status === "running") {
+        scheduleFacePoll();
+      } else {
+        const refreshed = await api.getActivity(activityId);
+        detail = refreshed;
+      }
+    } catch {
+      // The next reload or visit will pick the job up again.
+    }
+  }
+
+  async function beginFaceWork() {
+    if (!detail || detail.faces.job.consentedChildren === 0) return;
+    const job = detail.faces.job;
+    if (job.status === "running") {
+      scheduleFacePoll();
+      return;
+    }
+    if (job.status === "done" && job.total <= job.analysed) return;
+    try {
+      const updated = await api.startFaceAnalysis(activityId);
+      if (!detail) return;
+      detail.faces.job = updated;
+      if (updated.status === "running") scheduleFacePoll();
+    } catch (cause) {
+      error = errorMessage(cause);
+    }
+  }
+
+  function showPhoto(photoId: number) {
+    focusPhotoId = photoId;
+    setTimeout(() => {
+      if (focusPhotoId === photoId) focusPhotoId = null;
+    }, 1600);
+  }
+
+  function markPop(studentId: number) {
+    popped = [...popped, studentId];
+    const running = popTimers.get(studentId);
+    if (running) clearTimeout(running);
+    popTimers.set(
+      studentId,
+      setTimeout(() => {
+        popped = popped.filter((id) => id !== studentId);
+        popTimers.delete(studentId);
+      }, 220),
+    );
+  }
 
   async function load(id: number) {
     try {
@@ -38,6 +116,10 @@
       detail = data;
       error = "";
       api.setLastActivityId(id).catch(() => {});
+      if (!opened) {
+        opened = true;
+        void beginFaceWork();
+      }
     } catch (cause) {
       if (id !== activityId) return;
       detail = null;
@@ -72,11 +154,13 @@
 
   async function setCount(row: RosterEntry, value: number) {
     if (!detail) return;
+    const before = row.photoCount;
     const count = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
     row.photoCount = count;
     detail.activity.photographedCount = detail.roster.filter(
       (entry) => entry.photoCount > 0,
     ).length;
+    if (before === 0 && count > 0) markPop(row.studentId);
     try {
       await api.setPhotoCount(activityId, row.studentId, count);
     } catch (cause) {
@@ -101,6 +185,41 @@
     } finally {
       applyingTags = false;
     }
+  }
+
+  async function exportCoverage() {
+    if (!detail) return;
+    exportNotice = "";
+    exportError = "";
+    const stem =
+      detail.activity.name.replace(/[\\/:*?"<>|]/g, "-").trim() || "coverage";
+    const destination = await save({
+      title: "Save coverage as CSV",
+      defaultPath: `${stem} coverage.csv`,
+      filters: [{ name: "CSV", extensions: ["csv"] }],
+    });
+    if (typeof destination !== "string") return;
+
+    exporting = true;
+    try {
+      const rows = await api.exportCoverage(activityId, destination);
+      exportNotice = `Exported coverage for ${rows} ${
+        rows === 1 ? "student" : "students"
+      }.`;
+    } catch (cause) {
+      exportError = errorMessage(cause);
+    } finally {
+      exporting = false;
+    }
+  }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isTypingTarget(event.target)) return;
+    if (editOpen || rosterOpen || deleteOpen) return;
+    if (event.key !== "m" && event.key !== "M") return;
+    event.preventDefault();
+    onlyMissing = !onlyMissing;
   }
 
   async function addPaths(paths: string[]) {
@@ -142,8 +261,10 @@
   );
 </script>
 
+<svelte:window onkeydown={onkeydown} />
+
 {#if loading}
-  <p class="muted">Loading activity…</p>
+  <p class="muted">Loading…</p>
 {:else if error && !detail}
   <div class="empty">
     <p>{error}</p>
@@ -156,12 +277,27 @@
       <h1>{detail.activity.name}</h1>
       <p class="muted">
         {formatDate(detail.activity.date)}
+        {#if detail.activity.semesterName}
+          · {detail.activity.semesterName}
+        {/if}
+        {#if detail.activity.categoryName}
+          · {detail.activity.categoryName}
+        {/if}
         {#if detail.activity.description}
           · {detail.activity.description}
         {/if}
       </p>
     </div>
     <div class="actions">
+      <button
+        class="btn"
+        type="button"
+        onclick={exportCoverage}
+        disabled={exporting || detail.roster.length === 0}
+        title="Save this roster as a CSV file"
+      >
+        {exporting ? "Exporting…" : "Export coverage"}
+      </button>
       <button class="btn" type="button" onclick={() => (rosterOpen = true)}>
         Edit roster
       </button>
@@ -177,12 +313,23 @@
   {#if error}
     <p class="banner-error">{error}</p>
   {/if}
+  {#if exportError}
+    <p class="banner-error">{exportError}</p>
+  {/if}
+  {#if exportNotice}
+    <p class="banner-notice">{exportNotice}</p>
+  {/if}
 
   <section class="coverage card">
     <div class="coverage-top">
       <div>
         <p class="coverage-line">
-          <strong>{photographed}</strong> of {total} photographed
+          <strong>
+            {#key photographed}
+              <span class="figure-value">{photographed}</span>
+            {/key}
+          </strong>
+          of {total} photographed
         </p>
         <p class="muted coverage-note">
           {#if total === 0}
@@ -222,6 +369,7 @@
           type="button"
           class="btn small"
           class:primary={onlyMissing}
+          title="Show only students with no photos yet (press M)"
           onclick={() => (onlyMissing = !onlyMissing)}
         >
           Only missing ({missing})
@@ -235,8 +383,14 @@
 
     {#if detail.roster.length === 0}
       <div class="empty roster-empty">
-        Nobody is on this roster yet. Use “Edit roster” to add the students who
-        were there.
+        <p>Nobody is on this roster yet.</p>
+        <button
+          class="btn"
+          type="button"
+          onclick={() => (rosterOpen = true)}
+        >
+          Add students to the roster
+        </button>
       </div>
     {:else if rows.length === 0}
       <div class="empty roster-empty">
@@ -245,7 +399,13 @@
     {:else}
       <ul class="people">
         {#each rows as row (row.studentId)}
-          <li class="person" class:done={row.photoCount > 0}>
+          <li
+            class="person"
+            class:done={row.photoCount > 0}
+            class:pop={popped.includes(row.studentId)}
+            in:fade={{ duration: 150 }}
+            out:fade={{ duration: 120 }}
+          >
             <button
               type="button"
               class="tick"
@@ -262,6 +422,14 @@
               <span class="who-name">{row.name}</span>
               {#if !row.active}
                 <span class="inactive">Inactive</span>
+              {/if}
+              {#if row.faceTagCount > 0}
+                <span
+                  class="face-mark"
+                  title="Face tags exist for this child. The photo count only moves when you sync."
+                >
+                  face
+                </span>
               {/if}
             </div>
             <div class="stepper">
@@ -308,13 +476,58 @@
           · drop more anywhere on this screen
         </span>
       </div>
+      <div class="mode-toggle" role="group" aria-label="Photo view">
+        <button
+          type="button"
+          class:on={photosMode === "tag"}
+          onclick={() => (photosMode = "tag")}
+        >
+          Tag
+        </button>
+        <button
+          type="button"
+          class:on={photosMode === "sort"}
+          onclick={() => (photosMode = "sort")}
+        >
+          Sort
+        </button>
+      </div>
     </header>
 
     {#if addError}
       <p class="banner-error">{addError}</p>
     {/if}
 
-    <PhotoPile photos={detail.photos} roster={detail.roster} onchanged={reload} />
+    {#if detail.faces.job.consentedChildren > 0}
+      <FaceTray
+        activityId={activityId}
+        faces={detail.faces}
+        photos={detail.photos}
+        onchanged={reload}
+        onshow={showPhoto}
+      />
+    {:else}
+      <p class="muted face-off">
+        No child has face matching enabled. Turn it on from a student's page to
+        get suggestions here.
+      </p>
+    {/if}
+
+    {#if photosMode === "tag"}
+      <div in:fade={{ duration: 160 }}>
+        <PhotoPile
+          photos={detail.photos}
+          roster={detail.roster}
+          suggestions={detail.faces.suggestions}
+          onchanged={reload}
+          {focusPhotoId}
+        />
+      </div>
+    {:else}
+      <div in:fade={{ duration: 160 }}>
+        <PhotoSort photos={detail.photos} roster={detail.roster} />
+      </div>
+    {/if}
   </section>
 
   {#if editOpen}
@@ -368,7 +581,7 @@
     </div>
   {/if}
 {:else}
-  <p class="muted">Loading activity…</p>
+  <p class="muted">Loading…</p>
 {/if}
 
 <style>
@@ -427,7 +640,19 @@
     height: 100%;
     border-radius: 999px;
     background: var(--accent);
-    transition: width 0.25s ease;
+    transition: width 200ms var(--ease);
+  }
+
+  .figure-value {
+    display: inline-block;
+    animation: figure-in var(--motion) var(--ease);
+  }
+
+  @keyframes figure-in {
+    from {
+      opacity: 0;
+      transform: translateY(-2px);
+    }
   }
 
   .roster {
@@ -455,6 +680,36 @@
     justify-content: flex-end;
   }
 
+  .mode-toggle {
+    flex: none;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    gap: 0;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+
+  .mode-toggle button {
+    border: none;
+    background: transparent;
+    padding: 0.3rem 0.85rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  .mode-toggle button + button {
+    border-left: 1px solid var(--line);
+  }
+
+  .mode-toggle button.on {
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+  }
+
   .banner-notice {
     margin: 0 0 0.5rem;
   }
@@ -469,8 +724,34 @@
     display: flex;
     align-items: center;
     gap: 0.7rem;
-    padding: 0.55rem 0;
+    padding: 0.55rem 0.35rem;
+    margin: 0 -0.35rem;
     border-top: 1px solid var(--line);
+    border-radius: 8px;
+    transition: background-color var(--motion-fast) var(--ease);
+  }
+
+  @media (hover: hover) {
+    .person:hover {
+      background: var(--surface-2);
+    }
+  }
+
+  .person.pop .tick,
+  .person.pop .count {
+    animation: count-pop var(--motion) var(--ease);
+  }
+
+  @keyframes count-pop {
+    0% {
+      transform: scale(0.82);
+    }
+    70% {
+      transform: scale(1.12);
+    }
+    100% {
+      transform: scale(1);
+    }
   }
 
   .person.done .who-name {
@@ -512,6 +793,23 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .face-mark {
+    font-size: 0.58rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    padding: 0.05rem 0.35rem;
+    border-radius: 999px;
+    flex: none;
+  }
+
+  .face-off {
+    margin: 0 0 0.9rem;
+    font-size: 0.8rem;
   }
 
   .inactive {
@@ -578,6 +876,10 @@
 
   .roster-empty {
     margin-bottom: 0.75rem;
+  }
+
+  .roster-empty p {
+    margin: 0 0 0.8rem;
   }
 
   .photos {

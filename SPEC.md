@@ -4,7 +4,7 @@
 
 Track which students have photos for each school activity so that gaps are easy to find. The point of the app is to answer "which activities are still missing students?" quickly.
 
-Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScript/Svelte only displays it and sends intents back to Rust. Single computer, single user: no accounts, no sync, no backup yet.
+Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScript/Svelte only displays it and sends intents back to Rust. Single computer, single user: no accounts, no sync. Database backups are local snapshots only (see Data safety).
 
 ## Model
 
@@ -37,9 +37,58 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 ### Photos
 - Local file paths only, dropped onto an activity in a batch.
 - Can be tagged to any number of students on the activity's roster; untagged photos stay loose in the activity's pile.
-- Decoration only: never counted, never copied, never duplicated on disk. The app just remembers the path.
+- Decoration only: never counted or duplicated on disk by tagging; the app just remembers the path. Files are copied only when the teacher exports.
 - A moved or missing file shows a broken thumbnail, not an error dialog.
-- Clicking a photo reveals it in Finder or copies it to the clipboard.
+- In the Tag view, clicking a photo reveals it in Finder or copies it to the clipboard.
+- The Photos section has a Tag / Sort toggle. Sort groups photos by student, with a multi-tagged photo appearing under each student, and puts untagged photos in a final group. Clicking a photo selects or deselects it.
+- Export copies the selected photos into a folder chosen in a file dialog, keeping original filenames and adding `-2`, `-3`, … only when a name would collide. A photo that appears in several student groups is exported once.
+- Removing a photo from an activity is undoable for a few seconds from a toast; the file on disk is never touched. After the toast expires, removing the photo again from the activity only forgets the path.
+- The same path cannot be added twice to one activity. Images with different paths are always treated as distinct photos; there is no content-based duplicate detection.
+
+### Semesters
+- A named period, e.g. "Spring 2026", with optional start and end dates.
+- Sorted by start date, newest first, falling back to creation order.
+- Every activity belongs to exactly one semester. Students are global and are never copied per semester.
+- The top bar selects a semester for Activities and Reports, with "All semesters" available for browsing activities. Reports requires one concrete semester.
+- The selection is remembered between launches.
+- A semester can be renamed, re-dated and deleted from the selector. Deleting is refused while activities belong to it.
+- An existing database's activities start with no semester; the first launch after the update asks for a name and assigns them all to it.
+
+### Categories
+- A fixed set seeded in the database: English, IB, Art. No management screen.
+- An activity may carry one category, or none. Uncategorised activities never appear in Reports.
+
+### Report selections
+- A per-student, per-semester selection of photos that already belong to that semester's categorised activities.
+- A student's report holds exactly two activities, from two different categories. A third activity, or a second activity from a category already used, is refused with a message naming the conflict.
+- Photos are chosen from the activity's pile: photos tagged to the student are shown first, with a per-activity toggle that also reveals untagged photos. Choosing a photo in Reports does not change tagging.
+- The first photo chosen in an activity adds it to the report; removing the last one removes the activity. There is no zero-photo report row.
+- Aim for two to three photos per activity. One photo is a warning; a fourth is allowed only after an explicit "more than three" confirmation.
+- Selections are saved immediately, like tagging, so a semester can be built up across sessions.
+- Each student has a Done tick for sign-off. It clears automatically whenever that student's selections change, including when a chosen photo leaves its activity.
+- If a chosen photo is removed from its activity, the selection disappears with it and Reports shows a dismissible notice naming the affected students.
+- Editing an activity's semester carries its selections into the new semester and clears Done for the affected students. Changing its category is refused when it would leave a student with two activities of the same category, or leave a chosen activity uncategorised.
+- A photo may appear in several students' reports.
+
+### Report progress
+- Completed means two activities from different categories, each with at least one photo. A student with a one-photo activity stays completed and carries a warning.
+- The Reports header shows completed students against the active total, the number of students with a one-photo warning, per-category student counts, and the Done count.
+
+### Report export
+- The teacher picks the set first: everyone with selections, rule-satisfied students only, or Done students only.
+- Export writes one folder per student into a folder chosen in a file dialog.
+- Files are named `Student Name Activity Name 1.jpg`, numbered in the activity's pile order, with no parentheses. Student and activity names are sanitised for the filesystem.
+- Existing student folders merge and same-named files are overwritten.
+- Missing source files are skipped and listed in the summary.
+- The summary lists students with warnings first.
+
+### Data safety (backups)
+- A backup is a standalone copy of the database, written with `VACUUM INTO` so it is consistent even in WAL mode. Photo files are never copied.
+- Backups live in `~/Documents/Photo Coverage Backups` — a visible folder the teacher can open, copy, or drag into Time Machine. macOS may ask for permission once.
+- The app takes a snapshot automatically on the first launch of each day (no more than one per 24 hours) and at the teacher's request from the Backups screen.
+- The newest 14 snapshots are kept; older ones are deleted automatically.
+- Before any schema migration, an existing database is snapshotted first.
+- Restore replaces the live database with a chosen snapshot through SQLite's backup API, after first snapshotting the current data as a safety backup. If the restore fails, the safety backup is put back. The app then reloads its data.
 
 ## Screens and Behaviour
 
@@ -49,22 +98,65 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 - Coverage line, e.g. "14 of 18 photographed".
 - Filter to show only students with no photos yet.
 - "Sync counts from tags" button: applies the higher-of rule to the whole roster and reports how many counts were raised. Manual only.
-- The activity's photos are shown below the checklist.
+- "Export coverage" writes a CSV of the roster: one row per student with name, photo count and photographed yes/no, saved through a file dialog.
+- The activity's photos are shown below the checklist, with a Tag / Sort toggle.
 
 ### Coverage badge
 - Appears wherever activities are listed, e.g. "14 of 18" or "4 missing".
 
+### Semester selector
+- Lives in the top bar beside the navigation, on every screen.
+- Lists the semesters with "All semesters" above them; choosing one scopes Activities and Reports.
+- Each semester row offers edit and delete; a "New semester…" item opens a small name/date form.
+- Deleting a semester that still holds activities is refused with an explanation.
+
 ### Browse activities
+- Shows the activities of the selected semester, or all of them when "All semesters" is chosen.
 - Grid sorted by date by default.
 - Sort options: by date, alphabetical, by number of missing students.
+
+### Reports
+- A top-level destination beside Students, covered by ⌘4.
+- Requires a concrete semester; with "All semesters" selected it explains that a semester must be chosen.
+- Lists every active student alphabetically, including those with nothing chosen yet.
+- Each row collapses: the header shows the student, their Done tick, chosen activity and photo counts, and any warning. Expanding lists the categorised activities where the student has tagged or chosen photos, each with its category and selected count, a "Show untagged" toggle, and the photo grid.
+- Choosing a photo that would break a rule is refused inline with the reason; a fourth photo asks for confirmation first.
+- The header shows progress: completed students, one-photo warnings, per-category counts, and Done.
+- A dismissible notice lists students whose report photos disappeared when photos left their activities.
+- "Export reports" opens a dialog to choose the student set, then a folder, then shows a summary listing imperfect students first.
 
 ### Browse students
 - Searchable and sortable by name.
 - Selecting a student shows their activity history with photo counts and thumbnails.
 
+### Backups
+- Reachable from the top navigation on every screen.
+- Shows the backup folder path, a "Reveal folder" button, and a "Back up now" button.
+- Lists the saved snapshots newest first with their date and size.
+- Restoring asks for confirmation, explains that everything is replaced, notes that the current data is saved first, and then reloads the app.
+
 ### Add / edit screens
 - Students: name, optional picture, active flag.
-- Activities: name, optional description, optional picture, date.
+- Activities: name, optional description, optional picture, date, semester (required), category (optional).
+
+### Empty states
+- Every list and panel says plainly what is missing and offers the one next action: add the first student or activity, drop photos, make the first backup.
+- Search and filters distinguish "nothing here yet" from "nothing matches".
+
+### Keyboard shortcuts
+- ⌘1 / ⌘2 / ⌘3 / ⌘4 go to Activities, Students, Reports, Backups.
+- ⌘N opens the new-activity form on Activities and the new-student form on Students.
+- ⌘F focuses the search box where one exists.
+- M toggles "Only missing" on the activity screen when no text field has focus.
+- Escape closes the open dialog.
+
+### Window and identity
+- The window remembers its last size and position and restores them on launch; a saved frame that no longer touches a connected display falls back to 1200×820 centred.
+- The app is named "Photo Coverage" in the Dock, menu bar and install path. The bundle identifier stays `com.scottjenkins.checklist` so the database and permissions survive (ADR 0002).
+
+### Opening
+- The top bar appears immediately; the content area shows a plain "Loading…" until the first query returns.
+- If activities exist with no semester, one dialog asks for the semester name before anything else is usable.
 
 ## Build Slices
 
@@ -73,11 +165,16 @@ Each slice is independently runnable and leaves the app usable.
 1. **Data foundation.** SQLite schema and Rust commands; activity screen wired to real data: roster, counts, coverage line, no-photo filter.
 2. **Editing.** Create/edit students and activities, roster editing, last-opened activity as the default view.
 3. **Browsing.** Browse activities grid with sorting, browse students with search and per-student history.
-4. **Photos.** Drop, tag, thumbnails, broken-file state, reveal in Finder / copy to clipboard.
+4. **Photos.** Drop, tag, thumbnails, broken-file state, reveal in Finder / copy to clipboard, Tag / Sort views and export.
 5. **Polish.** Inactive students: hide from new rosters, keep history.
+6. **Data safety.** Daily and manual snapshots in Documents, retention, in-app restore.
+7. **Comfort.** Undo for photo removal, consistent empty states, keyboard shortcuts, window memory, app icon and name, coverage CSV, opening state.
+8. **Semester reports.** Semesters and the selector, activity categories, per-student report selections with rules and warnings, Done ticks, progress, notices, and folder-per-student export.
 
 ## Technical Constraints
 
 - Tauri's asset protocol must be enabled so the webview can display local file paths (`assetProtocol` allowlist / scope in `tauri.conf.json`). Thumbnails then point at the original file; nothing is copied.
 - "Last opened activity" is a single persisted setting (one key in the database, read on startup).
+- The selected semester is one persisted setting: a semester id, or "all".
+- Report selections are photo rows keyed by student and photo; their activity and semester are read through the photo, so an activity's semester change carries them along.
 - Rust owns all reads and writes; the frontend treats query results as read-only projections.

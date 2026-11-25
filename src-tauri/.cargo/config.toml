@@ -1,0 +1,5 @@
+[env]
+# The bundled ONNX Runtime is built against a newer macOS SDK and references
+# platform-version helpers introduced in 13.4. Rust's arm64 default of 11.0
+# leaves those symbols unresolved at link time.
+MACOSX_DEPLOYMENT_TARGET = "13.4"

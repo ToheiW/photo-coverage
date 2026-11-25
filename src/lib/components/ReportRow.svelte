@@ -1,0 +1,510 @@
+<script lang="ts">
+  import {
+    api,
+    assetUrl,
+    errorMessage,
+    type ReportActivityPhotos,
+    type ReportPhoto,
+    type ReportStudent,
+  } from "$lib/api";
+  import Modal from "./Modal.svelte";
+
+  let {
+    student,
+    semesterId,
+    onchanged,
+  }: {
+    student: ReportStudent;
+    semesterId: number;
+    onchanged: () => void;
+  } = $props();
+
+  let expanded = $state(false);
+  let activities = $state<ReportActivityPhotos[]>([]);
+  let loading = $state(false);
+  let error = $state("");
+  let busyPhoto = $state<number | null>(null);
+  let savingDone = $state(false);
+  let showUntagged = $state<Record<number, boolean>>({});
+  let confirmPick = $state<{
+    photoId: number;
+    activityName: string;
+    count: number;
+  } | null>(null);
+
+  async function loadPhotos() {
+    loading = true;
+    try {
+      activities = await api.listReportPhotos(student.studentId, semesterId);
+      error = "";
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function toggleExpanded() {
+    expanded = !expanded;
+    if (expanded) await loadPhotos();
+  }
+
+  function chosen(activity: ReportActivityPhotos): number {
+    return activity.photos.filter((photo) => photo.selected).length;
+  }
+
+  function visible(activity: ReportActivityPhotos): ReportPhoto[] {
+    const all = showUntagged[activity.activityId];
+    return activity.photos.filter(
+      (photo) => photo.tagged || photo.selected || all,
+    );
+  }
+
+  function untaggedCount(activity: ReportActivityPhotos): number {
+    return activity.photos.filter((photo) => !photo.tagged).length;
+  }
+
+  async function pick(activity: ReportActivityPhotos, photo: ReportPhoto) {
+    if (busyPhoto !== null) return;
+    busyPhoto = photo.id;
+    error = "";
+    try {
+      if (photo.selected) {
+        await api.unselectReportPhoto(student.studentId, photo.id);
+      } else if (chosen(activity) >= 3) {
+        confirmPick = {
+          photoId: photo.id,
+          activityName: activity.name,
+          count: chosen(activity),
+        };
+        return;
+      } else {
+        await api.selectReportPhoto(student.studentId, photo.id);
+      }
+      await loadPhotos();
+      onchanged();
+    } catch (cause) {
+      const message = errorMessage(cause);
+      if (message === "MORE_THAN_THREE") {
+        confirmPick = {
+          photoId: photo.id,
+          activityName: activity.name,
+          count: chosen(activity),
+        };
+      } else {
+        error = message;
+      }
+    } finally {
+      busyPhoto = null;
+    }
+  }
+
+  async function confirmFourth() {
+    if (!confirmPick) return;
+    const photoId = confirmPick.photoId;
+    confirmPick = null;
+    busyPhoto = photoId;
+    error = "";
+    try {
+      await api.selectReportPhoto(student.studentId, photoId, true);
+      await loadPhotos();
+      onchanged();
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      busyPhoto = null;
+    }
+  }
+
+  async function toggleDone() {
+    if (savingDone) return;
+    savingDone = true;
+    try {
+      await api.setReportDone(student.studentId, semesterId, !student.done);
+      onchanged();
+    } catch (cause) {
+      error = errorMessage(cause);
+    } finally {
+      savingDone = false;
+    }
+  }
+
+  let summary = $derived(
+    student.activities.map(
+      (activity) => `${activity.categoryName} · ${activity.name} ${activity.photoCount}`,
+    ),
+  );
+</script>
+
+<section class="student">
+  <div class="head">
+    <button
+      class="toggle"
+      type="button"
+      aria-expanded={expanded}
+      onclick={toggleExpanded}
+    >
+      <span class="chevron" class:open={expanded} aria-hidden="true">▸</span>
+      <span class="avatar">
+        {#if student.picturePath}
+          <img src={assetUrl(student.picturePath)} alt="" />
+        {:else}
+          {student.name.slice(0, 1)}
+        {/if}
+      </span>
+      <span class="who">
+        <span class="name">{student.name}</span>
+        <span class="facts">
+          {#if summary.length === 0}
+            <span class="muted">No report photos yet</span>
+          {:else}
+            {summary.join("  ·  ")}
+          {/if}
+        </span>
+      </span>
+    </button>
+
+    <div class="side">
+      {#each student.warnings as warning (warning)}
+        <span class="warn">{warning}</span>
+      {/each}
+      {#if student.completed && student.warnings.length === 0}
+        <span class="ok">Ready</span>
+      {/if}
+      <label class="done" title="Mark this student's report as reviewed">
+        <input type="checkbox" checked={student.done} onchange={toggleDone} />
+        Done
+      </label>
+    </div>
+  </div>
+
+  {#if expanded}
+    <div class="body">
+      {#if error}
+        <p class="banner-error">{error}</p>
+      {/if}
+
+      {#if loading}
+        <p class="muted">Loading photos…</p>
+      {:else if activities.length === 0}
+        <p class="muted">
+          No tagged photos in this semester's English, IB or Art activities yet.
+          Tag photos on an activity first.
+        </p>
+      {:else}
+        {#each activities as activity (activity.activityId)}
+          <div class="activity">
+            <div class="activity-head">
+              <span class="category">{activity.categoryName}</span>
+              <span class="activity-name">{activity.name}</span>
+              <span class="count" class:low={chosen(activity) === 1}>
+                {chosen(activity)} chosen
+              </span>
+              {#if untaggedCount(activity) > 0}
+                <button
+                  class="btn ghost small"
+                  type="button"
+                  onclick={() =>
+                    (showUntagged[activity.activityId] =
+                      !showUntagged[activity.activityId])}
+                >
+                  {showUntagged[activity.activityId]
+                    ? "Tagged only"
+                    : `Show all ${activity.photos.length}`}
+                </button>
+              {/if}
+            </div>
+
+            <div class="photos">
+              {#each visible(activity) as photo (photo.id)}
+                <button
+                  class="photo"
+                  class:selected={photo.selected}
+                  type="button"
+                  title={photo.fileName}
+                  disabled={busyPhoto === photo.id}
+                  onclick={() => pick(activity, photo)}
+                >
+                  {#if photo.exists}
+                    <img src={assetUrl(photo.path)} alt={photo.fileName} />
+                  {:else}
+                    <span class="missing" aria-hidden="true">⛌</span>
+                  {/if}
+                  {#if photo.selected}
+                    <span class="tick" aria-hidden="true">✓</span>
+                  {/if}
+                  {#if !photo.tagged}
+                    <span class="untagged">untagged</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/each}
+
+        <p class="hint muted">
+          Two activities from two different categories. Two or three photos
+          each; a fourth asks first.
+        </p>
+      {/if}
+    </div>
+  {/if}
+</section>
+
+{#if confirmPick}
+  <Modal title="More than three photos" onclose={() => (confirmPick = null)}>
+    <p class="muted">
+      {student.name}'s “{confirmPick.activityName}” already has
+      {confirmPick.count} photos. Add a fourth?
+    </p>
+    <div class="actions">
+      <button type="button" class="btn" onclick={() => (confirmPick = null)}>
+        Cancel
+      </button>
+      <button type="button" class="btn primary" onclick={confirmFourth}>
+        Add the fourth
+      </button>
+    </div>
+  </Modal>
+{/if}
+
+<style>
+  .student {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.85rem;
+  }
+
+  .toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    text-align: left;
+    padding: 0.15rem 0;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+
+  .chevron {
+    color: var(--muted);
+    font-size: 0.75rem;
+    transition: transform var(--motion-fast) var(--ease);
+  }
+
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+
+  .avatar {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    overflow: hidden;
+    flex: none;
+  }
+
+  .avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .who {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    min-width: 0;
+  }
+
+  .name {
+    font-weight: 700;
+    font-size: 0.95rem;
+  }
+
+  .facts {
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .side {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .warn {
+    background: #fdf1d8;
+    color: #8a5a12;
+    border-radius: 999px;
+    padding: 0.15rem 0.55rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+  }
+
+  .ok {
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    border-radius: 999px;
+    padding: 0.15rem 0.55rem;
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+
+  .done {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0.2rem 0.35rem;
+  }
+
+  .done input {
+    width: auto;
+    accent-color: var(--accent);
+  }
+
+  .body {
+    border-top: 1px solid var(--line);
+    padding: 0.8rem 0.9rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    background: var(--surface-2);
+  }
+
+  .activity-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.45rem;
+  }
+
+  .category {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+  }
+
+  .activity-name {
+    font-weight: 600;
+    font-size: 0.88rem;
+  }
+
+  .count {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+
+  .count.low {
+    color: #8a5a12;
+    font-weight: 600;
+  }
+
+  .photos {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 0.5rem;
+  }
+
+  .photo {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 2px solid transparent;
+    background: #ece7db;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .photo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .photo.selected {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .tick {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    font-size: 0.75rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .untagged {
+    position: absolute;
+    left: 0.25rem;
+    bottom: 0.25rem;
+    background: rgba(28, 31, 26, 0.6);
+    color: #fff;
+    font-size: 0.62rem;
+    padding: 0.08rem 0.3rem;
+    border-radius: 999px;
+  }
+
+  .missing {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--muted);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 0.78rem;
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
+  }
+</style>

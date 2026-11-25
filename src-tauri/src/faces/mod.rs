@@ -1,0 +1,1014 @@
+pub mod engine;
+pub mod geometry;
+
+use crate::db;
+use crate::models::{
+    FaceActivity, FaceBox, FaceCandidate, FaceJob, FaceQueueItem, FaceSuggestion,
+};
+use engine::{AnalysedPhoto, Engine};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager};
+
+/// Everything that decides when a suggestion is "clear" lives here, so the
+/// floor and margin chosen on the evaluation report can be re-tuned in one
+/// place as the tagged archive grows.
+pub const FLOOR: f32 = 0.60;
+pub const MARGIN: f32 = 0.30;
+
+const DETECT_SIDE: u32 = 640;
+const DETECT_SCORE: f32 = 0.6;
+const DETECT_NMS: f32 = 0.3;
+const MAX_SIDE: u32 = 1600;
+const MAX_FACES: usize = 20;
+const IOU_MATCH: f32 = 0.5;
+pub const GALLERY_CAP: i64 = 20;
+pub const DUPLICATE_SIMILARITY: f32 = 0.97;
+const MIN_REF_WIDTH: f32 = 80.0;
+const MIN_REF_SCORE: f32 = 0.80;
+const MIN_REF_SHARPNESS: f32 = 40.0;
+
+pub const MODEL_ID: &str = "yunet-2023mar+sface-2021dec-1";
+pub const FACE_CHIP: &str = "face chip";
+pub const REVIEW_QUEUE: &str = "review queue";
+pub const BACKFILL: &str = "backfill";
+pub const WAS_FACE: &str = "was a face tag";
+
+const TEMPLATE: [[f32; 2]; 5] = [
+    [38.2946, 51.6963],
+    [73.5318, 51.5014],
+    [56.0252, 71.7366],
+    [41.5493, 92.3655],
+    [70.7299, 92.2041],
+];
+
+const RUNNING: u8 = 0;
+const PAUSED: u8 = 1;
+const CANCELLED: u8 = 2;
+
+pub struct FaceRuntime {
+    db_path: PathBuf,
+    models_dir: PathBuf,
+    cache_dir: PathBuf,
+    engine: Mutex<Option<Engine>>,
+    workers: Mutex<HashMap<i64, Arc<AtomicU8>>>,
+}
+
+impl FaceRuntime {
+    pub fn new(db_path: PathBuf, models_dir: PathBuf, cache_dir: PathBuf) -> Self {
+        Self {
+            db_path,
+            models_dir,
+            cache_dir,
+            engine: Mutex::new(None),
+            workers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn with_engine<T>(&self, work: impl FnOnce(&mut Engine) -> Result<T, String>) -> Result<T, String> {
+        let mut guard = self
+            .engine
+            .lock()
+            .map_err(|_| "The face engine lock is poisoned.".to_string())?;
+        if guard.is_none() {
+            *guard = Some(Engine::new(&self.models_dir)?);
+        }
+        work(guard.as_mut().expect("engine was just created"))
+    }
+
+    fn worker(&self, activity_id: i64) -> Option<Arc<AtomicU8>> {
+        self.workers
+            .lock()
+            .ok()
+            .and_then(|workers| workers.get(&activity_id).cloned())
+    }
+}
+
+/// Release builds read the bundled copy; a development build falls back to the
+/// evaluation folder so the app can run without a packaging step.
+pub fn resolve_models_dir(app: &AppHandle) -> PathBuf {
+    if let Ok(resource) = app.path().resource_dir() {
+        let dir = resource.join("models");
+        if dir.join("yunet.onnx").is_file() {
+            return dir;
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tools/face-eval/models")
+}
+
+fn open_worker_db(path: &Path) -> Result<Connection, String> {
+    let conn = db::connect(path).map_err(|error| format!("Could not open the database: {error}"))?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(|error| format!("Could not prepare the database: {error}"))?;
+    Ok(conn)
+}
+
+pub fn start_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
+    let runtime = app.state::<FaceRuntime>();
+    let conn = open_worker_db(&runtime.db_path)?;
+
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
+            params![activity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !exists {
+        return Err("That activity no longer exists.".to_string());
+    }
+
+    db::ensure_face_job(&conn, activity_id).map_err(|error| error.to_string())?;
+    let consented = db::consented_count(&conn, activity_id).map_err(|error| error.to_string())?;
+    if consented == 0 {
+        return load_job(&conn, activity_id);
+    }
+
+    let current = db::face_job(&conn, activity_id).map_err(|error| error.to_string())?;
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1",
+            params![activity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let analysed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND id <= ?2",
+            params![activity_id, current.cursor_photo_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    conn.execute(
+        "UPDATE face_jobs SET total = ?2, analysed = ?3 WHERE activity_id = ?1",
+        params![activity_id, total, analysed],
+    )
+    .map_err(|error| error.to_string())?;
+
+    if current.status == "running" {
+        return load_job(&conn, activity_id);
+    }
+    if current.status == "done" && total <= analysed {
+        return load_job(&conn, activity_id);
+    }
+
+    db::set_face_job_status(&conn, activity_id, "running", None)
+        .map_err(|error| error.to_string())?;
+
+    let flag = Arc::new(AtomicU8::new(RUNNING));
+    if let Ok(mut workers) = runtime.workers.lock() {
+        workers.insert(activity_id, flag.clone());
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || run_worker(handle, activity_id, flag));
+
+    load_job(&conn, activity_id)
+}
+
+pub fn pause_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
+    let runtime = app.state::<FaceRuntime>();
+    if let Some(flag) = runtime.worker(activity_id) {
+        flag.store(PAUSED, Ordering::SeqCst);
+    }
+    let conn = open_worker_db(&runtime.db_path)?;
+    db::set_face_job_status(&conn, activity_id, "paused", None)
+        .map_err(|error| error.to_string())?;
+    load_job(&conn, activity_id)
+}
+
+pub fn cancel_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
+    let runtime = app.state::<FaceRuntime>();
+    if let Some(flag) = runtime.worker(activity_id) {
+        flag.store(CANCELLED, Ordering::SeqCst);
+    }
+    let conn = open_worker_db(&runtime.db_path)?;
+    db::set_face_job_status(&conn, activity_id, "cancelled", None)
+        .map_err(|error| error.to_string())?;
+    load_job(&conn, activity_id)
+}
+
+pub fn retry_unreadable(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
+    let runtime = app.state::<FaceRuntime>();
+    let conn = open_worker_db(&runtime.db_path)?;
+    conn.execute(
+        "UPDATE photos SET face_state = NULL, unreadable_reason = NULL
+         WHERE activity_id = ?1 AND face_state = 'unreadable'",
+        params![activity_id],
+    )
+    .map_err(|error| error.to_string())?;
+    db::reset_face_job(&conn, activity_id).map_err(|error| error.to_string())?;
+    drop(conn);
+    start_job(app, activity_id)
+}
+
+pub fn analyse_for_enrolment(
+    app: &AppHandle,
+    path: &Path,
+) -> Result<engine::AnalysedPhoto, String> {
+    let runtime = app.state::<FaceRuntime>();
+    runtime.with_engine(|engine| engine.analyse(path, &runtime.cache_dir))
+}
+
+/// The largest face that is sharp enough and straight-on enough to become an
+/// enrolment reference.
+pub fn enrolment_face(photo: &engine::AnalysedPhoto) -> Option<&engine::DetectedFace> {
+    photo
+        .faces
+        .iter()
+        .filter(|face| {
+            face.frontal
+                && face.w >= MIN_REF_WIDTH
+                && face.score >= MIN_REF_SCORE
+                && face.sharpness >= MIN_REF_SHARPNESS
+        })
+        .max_by(|left, right| (left.w * left.h).total_cmp(&(right.w * right.h)))
+}
+
+pub fn load_job(conn: &Connection, activity_id: i64) -> Result<FaceJob, String> {
+    let row = db::face_job(conn, activity_id).map_err(|error| error.to_string())?;
+    let unreadable: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND face_state = 'unreadable'",
+            params![activity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let consented = db::consented_count(conn, activity_id).map_err(|error| error.to_string())?;
+    let needs_rescan: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM photos
+             WHERE activity_id = ?1 AND analysed_model IS NOT NULL AND analysed_model <> ?2)",
+            params![activity_id, MODEL_ID],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(FaceJob {
+        status: row.status,
+        analysed: row.analysed,
+        total: row.total,
+        unreadable,
+        message: row.message,
+        consented_children: consented,
+        needs_rescan,
+    })
+}
+
+fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
+    let runtime = app.state::<FaceRuntime>();
+    let conn = match open_worker_db(&runtime.db_path) {
+        Ok(conn) => conn,
+        Err(_) => {
+            if let Ok(mut workers) = runtime.workers.lock() {
+                workers.remove(&activity_id);
+            }
+            return;
+        }
+    };
+
+    if let Err(error) = runtime.with_engine(|_| Ok(())) {
+        let _ = db::set_face_job_status(&conn, activity_id, "failed", Some(&error));
+        if let Ok(mut workers) = runtime.workers.lock() {
+            if workers
+                .get(&activity_id)
+                .is_some_and(|current| Arc::ptr_eq(current, &control))
+            {
+                workers.remove(&activity_id);
+            }
+        }
+        return;
+    }
+
+    loop {
+        match control.load(Ordering::SeqCst) {
+            PAUSED => {
+                let _ = db::set_face_job_status(&conn, activity_id, "paused", None);
+                break;
+            }
+            CANCELLED => {
+                let _ = db::set_face_job_status(&conn, activity_id, "cancelled", None);
+                break;
+            }
+            _ => {}
+        }
+
+        let next: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT p.id, p.path FROM photos p
+                 JOIN face_jobs j ON j.activity_id = p.activity_id
+                 WHERE p.activity_id = ?1 AND p.id > j.cursor_photo_id
+                 ORDER BY p.id ASC LIMIT 1",
+                params![activity_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+
+        let Some((photo_id, path)) = next else {
+            let _ = db::set_face_job_status(&conn, activity_id, "done", None);
+            break;
+        };
+
+        let outcome = runtime.with_engine(|engine| engine.analyse(Path::new(&path), &runtime.cache_dir));
+
+        let Ok(tx) = conn.unchecked_transaction() else {
+            let _ = db::set_face_job_status(&conn, activity_id, "failed", Some("The database was busy."));
+            break;
+        };
+
+        match outcome {
+            Ok(photo) => {
+                if let Err(error) = apply_analysis(&tx, activity_id, photo_id, &photo) {
+                    let _ = fix_orphans(&tx, activity_id);
+                    let _ = tx.commit();
+                    let _ = db::set_face_job_status(&conn, activity_id, "failed", Some(&error));
+                    break;
+                }
+                let _ = tx.execute(
+                    "UPDATE photos SET face_state = 'done', unreadable_reason = NULL,
+                     analysed_model = ?2 WHERE id = ?1",
+                    params![photo_id, MODEL_ID],
+                );
+            }
+            Err(reason) => {
+                let _ = tx.execute(
+                    "UPDATE photos SET face_state = 'unreadable', unreadable_reason = ?2,
+                     analysed_model = ?3 WHERE id = ?1",
+                    params![photo_id, reason, MODEL_ID],
+                );
+            }
+        }
+
+        let total: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE activity_id = ?1",
+                params![activity_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let analysed: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND id <= ?2",
+                params![activity_id, photo_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        let _ = tx.execute(
+            "UPDATE face_jobs SET cursor_photo_id = ?2, total = ?3, analysed = ?4,
+             status = 'running', message = NULL, updated_at = datetime('now')
+             WHERE activity_id = ?1",
+            params![activity_id, photo_id, total, analysed],
+        );
+        if tx.commit().is_err() {
+            break;
+        }
+    }
+
+    if let Ok(mut workers) = runtime.workers.lock() {
+        if workers
+            .get(&activity_id)
+            .is_some_and(|current| Arc::ptr_eq(current, &control))
+        {
+            workers.remove(&activity_id);
+        }
+    }
+}
+
+/// Demotes any tag that lost its face during a failed write, so a partial
+/// transaction never leaves a tag claiming evidence that is gone.
+fn fix_orphans(conn: &Connection, activity_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE photo_tags SET face_id = NULL, source = ?2
+         WHERE source IN (?3, ?4, ?5) AND face_id IS NULL AND photo_id IN (
+             SELECT id FROM photos WHERE activity_id = ?1
+         )",
+        params![activity_id, WAS_FACE, FACE_CHIP, REVIEW_QUEUE, BACKFILL],
+    )?;
+    Ok(())
+}
+
+fn apply_analysis(
+    conn: &Connection,
+    activity_id: i64,
+    photo_id: i64,
+    photo: &AnalysedPhoto,
+) -> Result<(), String> {
+    if photo.width == 0 || photo.height == 0 {
+        return Err("The photo has no pixels.".to_string());
+    }
+
+    let gallery = load_gallery(conn, activity_id)?;
+    let tags: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT student_id FROM photo_tags WHERE photo_id = ?1")
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![photo_id], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+
+    let existing: Vec<(i64, f32, f32, f32, f32, bool)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, box_x, box_y, box_w, box_h, dismissed FROM faces
+                 WHERE photo_id = ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![photo_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get::<_, i64>(5)? != 0,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+
+    let backfill = if photo.faces.len() == 1 && tags.len() == 1 {
+        let face = &photo.faces[0];
+        let consented = student_consent(conn, tags[0])?;
+        let good_box = face.w >= MIN_REF_WIDTH && face.score >= MIN_REF_SCORE;
+        let good_face = face.frontal && face.sharpness >= MIN_REF_SHARPNESS;
+        if consented && good_box && good_face {
+            Some(tags[0])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut used: Vec<i64> = Vec::new();
+    for face in &photo.faces {
+        let x = (face.x / photo.width as f32).clamp(0.0, 1.0);
+        let y = (face.y / photo.height as f32).clamp(0.0, 1.0);
+        let w = (face.w / photo.width as f32).clamp(0.0, 1.0 - x);
+        let h = (face.h / photo.height as f32).clamp(0.0, 1.0 - y);
+
+        let best = best_matches(&face.embedding, &gallery);
+        let matched = best
+            .first()
+            .filter(|(_, score)| *score >= FLOOR)
+            .map(|(student, _)| *student);
+        let matched = if backfill.is_some() {
+            backfill
+        } else {
+            matched
+        };
+        let store = matched.is_some();
+
+        let mut overlap = existing
+            .iter()
+            .map(|row| {
+                (
+                    row.0,
+                    geometry::iou((x, y, w, h), (row.1, row.2, row.3, row.4)),
+                    row.5,
+                )
+            })
+            .filter(|(_, score, _)| *score > IOU_MATCH)
+            .collect::<Vec<_>>();
+        overlap.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        if let Some((face_id, _, dismissed)) = overlap.first().copied() {
+            if dismissed {
+                conn.execute(
+                    "UPDATE faces SET box_x = ?2, box_y = ?3, box_w = ?4, box_h = ?5,
+                     score = ?6, model = ?7 WHERE id = ?1",
+                    params![face_id, x, y, w, h, face.score, MODEL_ID],
+                )
+                .map_err(|error| error.to_string())?;
+                used.push(face_id);
+            } else {
+                conn.execute(
+                    "UPDATE faces SET box_x = ?2, box_y = ?3, box_w = ?4, box_h = ?5,
+                     score = ?6, embedding = ?7, matched_student_id = ?8, model = ?9
+                     WHERE id = ?1",
+                    params![
+                        face_id,
+                        x,
+                        y,
+                        w,
+                        h,
+                        face.score,
+                        db::embedding_bytes(&face.embedding),
+                        matched,
+                        MODEL_ID
+                    ],
+                )
+                .map_err(|error| error.to_string())?;
+                used.push(face_id);
+            }
+        } else if store {
+            conn.execute(
+                "INSERT INTO faces (photo_id, box_x, box_y, box_w, box_h, score,
+                 embedding, matched_student_id, model)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    photo_id,
+                    x,
+                    y,
+                    w,
+                    h,
+                    face.score,
+                    db::embedding_bytes(&face.embedding),
+                    matched,
+                    MODEL_ID
+                ],
+            )
+            .map_err(|error| error.to_string())?;
+            used.push(conn.last_insert_rowid());
+        }
+    }
+
+    if let (Some(student_id), Some(face_id)) = (backfill, used.first().copied()) {
+        conn.execute(
+            "UPDATE photo_tags SET face_id = ?3, source = ?4
+             WHERE photo_id = ?1 AND student_id = ?2",
+            params![photo_id, student_id, face_id, BACKFILL],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+
+    // Accepted tags and restored boxes rebuild the gallery here.
+    let attached: Vec<(i64, i64)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT pt.student_id, pt.face_id FROM photo_tags pt
+                 JOIN students s ON s.id = pt.student_id
+                 WHERE pt.photo_id = ?1 AND pt.face_id IS NOT NULL AND s.face_consent = 1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![photo_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+    for (student_id, face_id) in attached {
+        db::add_face_reference(conn, student_id, face_id).map_err(|error| error.to_string())?;
+    }
+
+    let current: Vec<(i64, bool)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, dismissed FROM faces WHERE photo_id = ?1")
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![photo_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)? != 0))
+            })
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+    for (face_id, dismissed) in current {
+        if used.contains(&face_id) || dismissed {
+            continue;
+        }
+        conn.execute(
+            "UPDATE photo_tags SET face_id = NULL, source = ?2 WHERE face_id = ?1",
+            params![face_id, WAS_FACE],
+        )
+        .map_err(|error| error.to_string())?;
+        conn.execute("DELETE FROM faces WHERE id = ?1", params![face_id])
+            .map_err(|error| error.to_string())?;
+    }
+
+    Ok(())
+}
+
+fn student_consent(conn: &Connection, student_id: i64) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM students WHERE id = ?1 AND face_consent = 1)",
+        params![student_id],
+        |row| row.get(0),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn load_gallery(conn: &Connection, activity_id: i64) -> Result<HashMap<i64, Vec<Vec<f32>>>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT fr.student_id, f.embedding
+             FROM face_references fr
+             JOIN faces f ON f.id = fr.face_id
+             JOIN roster r ON r.student_id = fr.student_id AND r.activity_id = ?1
+             JOIN students s ON s.id = fr.student_id
+             WHERE s.face_consent = 1 AND f.embedding IS NOT NULL AND f.model = ?2",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(params![activity_id, MODEL_ID], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    let mut gallery: HashMap<i64, Vec<Vec<f32>>> = HashMap::new();
+    for row in rows {
+        let (student_id, bytes) = row.map_err(|error| error.to_string())?;
+        gallery
+            .entry(student_id)
+            .or_default()
+            .push(db::embedding_values(&bytes));
+    }
+    Ok(gallery)
+}
+
+fn best_matches(embedding: &[f32], gallery: &HashMap<i64, Vec<Vec<f32>>>) -> Vec<(i64, f32)> {
+    let mut scores = gallery
+        .iter()
+        .map(|(student_id, references)| {
+            let best = references
+                .iter()
+                .map(|reference| geometry::cosine(embedding, reference))
+                .fold(-1.0, f32::max);
+            (*student_id, best)
+        })
+        .collect::<Vec<_>>();
+    scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scores
+}
+
+pub fn activity_faces(conn: &Connection, activity_id: i64) -> Result<FaceActivity, String> {
+    db::ensure_face_job(conn, activity_id).map_err(|error| error.to_string())?;
+    let job = load_job(conn, activity_id)?;
+    if job.consented_children == 0 {
+        return Ok(FaceActivity {
+            job,
+            suggestions: Vec::new(),
+            queue: Vec::new(),
+        });
+    }
+
+    let names: HashMap<i64, String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.id, s.name FROM roster r JOIN students s ON s.id = r.student_id
+                 WHERE r.activity_id = ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![activity_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<HashMap<_, _>>>()
+            .map_err(|error| error.to_string())?
+    };
+    let gallery = load_gallery(conn, activity_id)?;
+
+    let gallery: HashMap<i64, Vec<Vec<f32>>> = gallery
+        .into_iter()
+        .filter(|(student_id, _)| names.contains_key(student_id))
+        .collect();
+
+    let mut tags: HashMap<i64, Vec<(i64, Option<i64>)>> = HashMap::new();
+    let mut rejections: HashMap<i64, Vec<i64>> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT pt.photo_id, pt.student_id, pt.face_id
+                 FROM photo_tags pt JOIN photos p ON p.id = pt.photo_id
+                 WHERE p.activity_id = ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![activity_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (photo_id, student_id, face_id) = row.map_err(|error| error.to_string())?;
+            tags.entry(photo_id).or_default().push((student_id, face_id));
+        }
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT r.face_id, r.student_id FROM face_rejections r
+                 JOIN faces f ON f.id = r.face_id
+                 JOIN photos p ON p.id = f.photo_id
+                 WHERE p.activity_id = ?1",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![activity_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|error| error.to_string())?;
+        for row in rows {
+            let (face_id, student_id) = row.map_err(|error| error.to_string())?;
+            rejections.entry(face_id).or_default().push(student_id);
+        }
+    }
+
+    let faces: Vec<(i64, i64, f32, f32, f32, f32, Vec<u8>)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT f.id, f.photo_id, f.box_x, f.box_y, f.box_w, f.box_h, f.embedding
+                 FROM faces f JOIN photos p ON p.id = f.photo_id
+                 WHERE p.activity_id = ?1 AND f.dismissed = 0
+                   AND f.embedding IS NOT NULL AND f.model = ?2",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![activity_id, MODEL_ID], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+
+    let mut suggestions = Vec::new();
+    let mut queue = Vec::new();
+    for (face_id, photo_id, x, y, w, h, bytes) in faces {
+        let photo_tags = tags.get(&photo_id);
+        if photo_tags
+            .is_some_and(|rows| rows.iter().any(|(_, linked)| *linked == Some(face_id)))
+        {
+            continue;
+        }
+        let rejected = rejections.get(&face_id);
+        let embedding = db::embedding_values(&bytes);
+        let scored = best_matches(&embedding, &gallery)
+            .into_iter()
+            .filter(|(student_id, _)| {
+                !rejected.is_some_and(|list| list.contains(student_id))
+                    && !photo_tags
+                        .is_some_and(|rows| rows.iter().any(|(tagged, _)| tagged == student_id))
+            })
+            .collect::<Vec<_>>();
+
+        let Some((best_student, best_score)) = scored.first().copied() else {
+            continue;
+        };
+        if best_score < FLOOR {
+            continue;
+        }
+        let rival = scored.get(1).map(|(_, score)| *score).unwrap_or(0.0);
+        if best_score - rival >= MARGIN {
+            if let Some(name) = names.get(&best_student) {
+                suggestions.push(FaceSuggestion {
+                    face_id,
+                    photo_id,
+                    student_id: best_student,
+                    name: name.clone(),
+                    score: best_score,
+                });
+            }
+        } else {
+            let candidates = scored
+                .into_iter()
+                .filter(|(_, score)| *score >= FLOOR)
+                .take(3)
+                .filter_map(|(student_id, score)| {
+                    names.get(&student_id).map(|name| FaceCandidate {
+                        student_id,
+                        name: name.clone(),
+                        score,
+                    })
+                })
+                .collect::<Vec<_>>();
+            queue.push(FaceQueueItem {
+                face_id,
+                photo_id,
+                box_: FaceBox { x, y, w, h },
+                candidates,
+            });
+        }
+    }
+
+    suggestions.sort_by_key(|suggestion| (suggestion.photo_id, suggestion.face_id));
+    queue.sort_by_key(|item| (item.photo_id, item.face_id));
+
+    Ok(FaceActivity {
+        job,
+        suggestions,
+        queue,
+    })
+}
+
+/// Accepts one pairing, writes the ordinary tag with provenance, and teaches
+/// the gallery. Nothing here touches the manual photo count.
+pub fn accept_face(
+    conn: &Connection,
+    face_id: i64,
+    student_id: i64,
+    source: &str,
+) -> Result<(), String> {
+    let face: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT photo_id, matched_student_id FROM faces WHERE id = ?1",
+            params![face_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some((photo_id, _)) = face else {
+        return Err("That face is no longer there.".to_string());
+    };
+    if !student_consent(conn, student_id)? {
+        return Err("That child has not opted in to face matching.".to_string());
+    }
+    let activity_id: i64 = conn
+        .query_row(
+            "SELECT activity_id FROM photos WHERE id = ?1",
+            params![photo_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let on_roster: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM roster WHERE activity_id = ?1 AND student_id = ?2)",
+            params![activity_id, student_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !on_roster {
+        return Err("That child is not on this activity's roster.".to_string());
+    }
+
+    let source = match source {
+        "chip" => FACE_CHIP,
+        "queue" => REVIEW_QUEUE,
+        _ => return Err("That is not a face suggestion.".to_string()),
+    };
+
+    let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
+    tx.execute(
+        "INSERT INTO photo_tags (photo_id, student_id, face_id, source)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(photo_id, student_id) DO UPDATE SET
+             face_id = excluded.face_id, source = excluded.source",
+        params![photo_id, student_id, face_id, source],
+    )
+    .map_err(|error| error.to_string())?;
+    db::add_face_reference(&tx, student_id, face_id).map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())
+}
+
+pub fn reject_face(conn: &Connection, face_id: i64, student_id: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO face_rejections (face_id, student_id) VALUES (?1, ?2)",
+        params![face_id, student_id],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub fn dismiss_face(conn: &Connection, face_id: i64) -> Result<(), String> {
+    conn.execute(
+        "UPDATE faces SET dismissed = 1, embedding = NULL, matched_student_id = NULL
+         WHERE id = ?1 AND photo_id IS NOT NULL",
+        params![face_id],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    fn memory() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        db::migrate(&conn).unwrap();
+        conn
+    }
+
+    fn setup(conn: &Connection) -> (i64, i64, i64, i64) {
+        conn.execute("INSERT INTO semesters (name) VALUES ('S')", []).unwrap();
+        let semester = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO activities (name, date, semester_id) VALUES ('Trip', '2026-09-01', ?1)",
+            params![semester],
+        )
+        .unwrap();
+        let activity = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO students (name, face_consent) VALUES ('Ada', 1)",
+            [],
+        )
+        .unwrap();
+        let ada = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO students (name, face_consent) VALUES ('Grace', 1)",
+            [],
+        )
+        .unwrap();
+        let grace = conn.last_insert_rowid();
+        for student in [ada, grace] {
+            conn.execute(
+                "INSERT INTO roster (activity_id, student_id) VALUES (?1, ?2)",
+                params![activity, student],
+            )
+            .unwrap();
+        }
+        let photo = {
+            conn.execute(
+                "INSERT INTO photos (activity_id, path) VALUES (?1, '/tmp/a.jpg')",
+                params![activity],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        (activity, photo, ada, grace)
+    }
+
+    fn reference(conn: &Connection, student: i64, embedding: &[f32]) {
+        conn.execute(
+            "INSERT INTO faces (student_id, box_x, box_y, box_w, box_h, score, embedding, model)
+             VALUES (?1, 0.1, 0.1, 0.2, 0.2, 0.9, ?2, ?3)",
+            params![
+                student,
+                db::embedding_bytes(embedding),
+                MODEL_ID
+            ],
+        )
+        .unwrap();
+        let face = conn.last_insert_rowid();
+        db::add_face_reference(conn, student, face).unwrap();
+    }
+
+    fn query_face(conn: &Connection, photo: i64, embedding: &[f32]) -> i64 {
+        conn.execute(
+            "INSERT INTO faces (photo_id, box_x, box_y, box_w, box_h, score, embedding, model)
+             VALUES (?1, 0.2, 0.2, 0.2, 0.2, 0.9, ?2, ?3)",
+            params![photo, db::embedding_bytes(embedding), MODEL_ID],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    #[test]
+    fn clear_match_needs_the_floor_and_the_margin() {
+        let conn = memory();
+        let (activity, photo, ada, grace) = setup(&conn);
+        reference(&conn, ada, &[1.0, 0.0]);
+        reference(&conn, grace, &[0.0, 1.0]);
+
+        let chip = query_face(&conn, photo, &[0.9, 0.1]);
+        let queued = query_face(&conn, photo, &[0.7, 0.6]);
+
+        let faces = activity_faces(&conn, activity).unwrap();
+        assert_eq!(faces.job.consented_children, 2);
+        assert_eq!(faces.suggestions.len(), 1);
+        assert_eq!(faces.suggestions[0].face_id, chip);
+        assert_eq!(faces.suggestions[0].student_id, ada);
+        assert_eq!(faces.queue.len(), 1);
+        assert_eq!(faces.queue[0].face_id, queued);
+        assert_eq!(faces.queue[0].candidates.len(), 2);
+    }
+
+    #[test]
+    fn accepting_teaches_the_gallery_and_rejecting_removes_a_candidate() {
+        let conn = memory();
+        let (activity, photo, ada, _grace) = setup(&conn);
+        reference(&conn, ada, &[1.0, 0.0]);
+        let face = query_face(&conn, photo, &[0.9, 0.1]);
+
+        accept_face(&conn, face, ada, "chip").unwrap();
+        let source: String = conn
+            .query_row(
+                "SELECT source FROM photo_tags WHERE photo_id = ?1 AND student_id = ?2",
+                params![photo, ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(source, FACE_CHIP);
+        let references: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                params![ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(references >= 1);
+
+        let faces = activity_faces(&conn, activity).unwrap();
+        assert!(faces.suggestions.is_empty());
+        assert!(faces.queue.is_empty());
+    }
+}

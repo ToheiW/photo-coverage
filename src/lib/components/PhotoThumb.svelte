@@ -7,6 +7,7 @@
   }: { photo: Photo; onclick?: () => void } = $props();
 
   let failedPath = $state<string | null>(null);
+  let loaded = $state(false);
 
   let broken = $derived(!photo.exists || failedPath === photo.path);
 </script>
@@ -19,8 +20,10 @@
 {:else}
   <button class="thumb" type="button" {onclick} title={photo.path}>
     <img
+      class:loaded
       src={assetUrl(photo.path)}
       alt={photo.fileName}
+      onload={() => (loaded = true)}
       onerror={() => (failedPath = photo.path)}
     />
   </button>
@@ -48,6 +51,20 @@
     height: 100%;
     object-fit: cover;
     display: block;
+    opacity: 0;
+    transition:
+      opacity var(--motion-fast) var(--ease),
+      transform var(--motion) var(--ease);
+  }
+
+  img.loaded {
+    opacity: 1;
+  }
+
+  @media (hover: hover) {
+    .thumb:hover img {
+      transform: scale(1.03);
+    }
   }
 
   .broken {

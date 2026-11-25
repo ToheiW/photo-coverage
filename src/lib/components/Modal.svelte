@@ -12,6 +12,18 @@
     children: Snippet;
     width?: number;
   } = $props();
+
+  // The sheet is moved to <body> so a transformed, blurred or clipped ancestor
+  // (the top bar uses backdrop-filter) cannot become the containing block for
+  // the fixed overlay and cut the dialog off.
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
 </script>
 
 <svelte:window
@@ -21,7 +33,7 @@
 />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="backdrop" role="presentation" onclick={onclose}>
+<div class="backdrop" role="presentation" onclick={onclose} use:portal>
   <div
     class="sheet"
     role="dialog"
@@ -49,19 +61,39 @@
     inset: 0;
     background: rgba(28, 31, 26, 0.42);
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
-    padding: 2rem 1.25rem;
+    overflow-y: auto;
+    padding: 1.5rem 1.25rem;
     z-index: 50;
+    animation: backdrop-in var(--motion-fast) var(--ease);
   }
 
   .sheet {
+    margin: auto;
+    display: flex;
+    flex-direction: column;
     width: 100%;
-    max-height: 90vh;
-    overflow: auto;
+    max-height: calc(100vh - 3rem);
+    max-height: calc(100dvh - 3rem);
+    min-height: 0;
     background: var(--surface);
     border-radius: 18px;
     box-shadow: 0 24px 60px rgba(28, 31, 26, 0.28);
+    animation: dialog-in var(--motion) var(--ease);
+  }
+
+  @keyframes backdrop-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.985);
+    }
   }
 
   header {
@@ -69,6 +101,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 1.1rem 1.35rem 0.6rem;
+    flex: none;
   }
 
   .close {
@@ -88,5 +121,8 @@
 
   .body {
     padding: 0.35rem 1.35rem 1.35rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    min-height: 0;
   }
 </style>

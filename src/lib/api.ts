@@ -13,8 +13,94 @@ export interface ActivitySummary {
   description: string | null;
   picturePath: string | null;
   date: string;
+  semesterId: number | null;
+  semesterName: string | null;
+  categoryId: number | null;
+  categoryName: string | null;
   rosterCount: number;
   photographedCount: number;
+}
+
+export interface Semester {
+  id: number;
+  name: string;
+  startDate: string | null;
+  endDate: string | null;
+  activityCount: number;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+}
+
+export interface ReportActivity {
+  activityId: number;
+  name: string;
+  categoryId: number;
+  categoryName: string;
+  photoCount: number;
+}
+
+export interface ReportStudent {
+  studentId: number;
+  name: string;
+  picturePath: string | null;
+  done: boolean;
+  completed: boolean;
+  activities: ReportActivity[];
+  warnings: string[];
+}
+
+export interface CategoryCount {
+  id: number;
+  name: string;
+  count: number;
+}
+
+export interface ReportStats {
+  total: number;
+  completed: number;
+  onePhoto: number;
+  done: number;
+  categories: CategoryCount[];
+}
+
+export interface ReportOverview {
+  semester: Semester;
+  students: ReportStudent[];
+  stats: ReportStats;
+}
+
+export interface ReportPhoto {
+  id: number;
+  path: string;
+  fileName: string;
+  exists: boolean;
+  tagged: boolean;
+  selected: boolean;
+}
+
+export interface ReportActivityPhotos {
+  activityId: number;
+  name: string;
+  categoryId: number;
+  categoryName: string;
+  photos: ReportPhoto[];
+}
+
+export interface ReportExportStudent {
+  name: string;
+  copied: number;
+  missing: string[];
+  warnings: string[];
+}
+
+export interface ReportExportSummary {
+  folder: string;
+  copied: number;
+  missing: string[];
+  students: ReportExportStudent[];
 }
 
 export interface RosterEntry {
@@ -23,21 +109,84 @@ export interface RosterEntry {
   picturePath: string | null;
   active: boolean;
   photoCount: number;
+  faceTagCount: number;
 }
 
 export interface Photo {
   id: number;
   activityId: number;
   studentIds: number[];
+  tagSources: Record<number, string>;
   path: string;
   fileName: string;
   exists: boolean;
+}
+
+export interface FaceBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface FaceJob {
+  status: string;
+  analysed: number;
+  total: number;
+  unreadable: number;
+  message: string | null;
+  consentedChildren: number;
+  needsRescan: boolean;
+}
+
+export interface FaceSuggestion {
+  faceId: number;
+  photoId: number;
+  studentId: number;
+  name: string;
+  score: number;
+}
+
+export interface FaceCandidate {
+  studentId: number;
+  name: string;
+  score: number;
+}
+
+export interface FaceQueueItem {
+  faceId: number;
+  photoId: number;
+  box: FaceBox;
+  candidates: FaceCandidate[];
+}
+
+export interface FaceActivity {
+  job: FaceJob;
+  suggestions: FaceSuggestion[];
+  queue: FaceQueueItem[];
+}
+
+export interface FaceReferenceItem {
+  faceId: number;
+  photoId: number | null;
+  path: string | null;
+  fileName: string | null;
+  enrolment: boolean;
+  box: FaceBox;
+}
+
+export interface FaceProfile {
+  consent: boolean;
+  referenceCount: number;
+  references: FaceReferenceItem[];
+  floor: number;
 }
 
 export interface ActivityDetail {
   activity: ActivitySummary;
   roster: RosterEntry[];
   photos: Photo[];
+  faces: FaceActivity;
 }
 
 export interface StudentHistoryEntry {
@@ -53,6 +202,7 @@ export interface StudentHistoryEntry {
 export interface StudentDetail {
   student: Student;
   history: StudentHistoryEntry[];
+  face: FaceProfile;
 }
 
 export interface ActivityInput {
@@ -60,6 +210,24 @@ export interface ActivityInput {
   description: string | null;
   picturePath: string | null;
   date: string;
+  semesterId: number;
+  categoryId: number | null;
+}
+
+export interface ExportOutcome {
+  copied: number;
+  missing: string[];
+}
+
+export interface BackupInfo {
+  fileName: string;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface BackupList {
+  dir: string;
+  backups: BackupInfo[];
 }
 
 export const api = {
@@ -75,7 +243,8 @@ export const api = {
   getStudentDetail: (id: number) =>
     invoke<StudentDetail>("get_student_detail", { id }),
 
-  listActivities: () => invoke<ActivitySummary[]>("list_activities"),
+  listActivities: (semesterId: number | null) =>
+    invoke<ActivitySummary[]>("list_activities", { semesterId }),
   getActivity: (id: number) => invoke<ActivityDetail>("get_activity", { id }),
   createActivity: (input: ActivityInput) =>
     invoke<number>("create_activity", { ...input }),
@@ -95,13 +264,109 @@ export const api = {
     invoke<void>("set_photo_tags", { id, studentIds }),
   applyTagCounts: (activityId: number) =>
     invoke<number>("apply_tag_counts", { activityId }),
+  exportPhotos: (photoIds: number[], destination: string) =>
+    invoke<ExportOutcome>("export_photos", { photoIds, destination }),
+  exportCoverage: (activityId: number, destination: string) =>
+    invoke<number>("export_coverage_csv", { activityId, destination }),
 
   copyPhotoToClipboard: (path: string) =>
     invoke<void>("copy_photo_to_clipboard", { path }),
 
+  getFaceActivity: (activityId: number) =>
+    invoke<FaceActivity>("get_face_activity", { activityId }),
+  startFaceAnalysis: (activityId: number) =>
+    invoke<FaceJob>("start_face_analysis", { activityId }),
+  pauseFaceAnalysis: (activityId: number) =>
+    invoke<FaceJob>("pause_face_analysis", { activityId }),
+  cancelFaceAnalysis: (activityId: number) =>
+    invoke<FaceJob>("cancel_face_analysis", { activityId }),
+  retryUnreadableFaces: (activityId: number) =>
+    invoke<FaceJob>("retry_unreadable_faces", { activityId }),
+  acceptFace: (
+    faceId: number,
+    studentId: number,
+    source: "chip" | "queue",
+  ) => invoke<void>("accept_face", { faceId, studentId, source }),
+  rejectFace: (faceId: number, studentId: number) =>
+    invoke<void>("reject_face", { faceId, studentId }),
+  dismissFace: (faceId: number) => invoke<void>("dismiss_face", { faceId }),
+  undoFaceTags: (activityId: number) =>
+    invoke<number>("undo_face_tags", { activityId }),
+  getFaceProfile: (studentId: number) =>
+    invoke<FaceProfile>("get_face_profile", { studentId }),
+  setFaceConsent: (studentId: number, enabled: boolean) =>
+    invoke<FaceProfile>("set_face_consent", { studentId, enabled }),
+  addEnrolmentPhoto: (studentId: number, path: string) =>
+    invoke<FaceProfile>("add_enrolment_photo", { studentId, path }),
+  removeFaceReference: (studentId: number, faceId: number) =>
+    invoke<FaceProfile>("remove_face_reference", { studentId, faceId }),
+  forgetFaceData: (studentId: number) =>
+    invoke<FaceProfile>("forget_face_data", { studentId }),
+
   getLastActivityId: () => invoke<number | null>("get_last_activity_id"),
   setLastActivityId: (activityId: number) =>
     invoke<void>("set_last_activity_id", { activityId }),
+
+  listSemesters: () => invoke<Semester[]>("list_semesters"),
+  createSemester: (
+    name: string,
+    startDate: string | null,
+    endDate: string | null,
+  ) => invoke<Semester>("create_semester", { name, startDate, endDate }),
+  updateSemester: (
+    id: number,
+    name: string,
+    startDate: string | null,
+    endDate: string | null,
+  ) => invoke<void>("update_semester", { id, name, startDate, endDate }),
+  deleteSemester: (id: number) => invoke<void>("delete_semester", { id }),
+  getSelectedSemester: () =>
+    invoke<string | null>("get_selected_semester"),
+  setSelectedSemester: (semesterId: number | null) =>
+    invoke<void>("set_selected_semester", { semesterId }),
+  getOrphanActivityCount: () => invoke<number>("get_orphan_activity_count"),
+  assignOrphanActivities: (name: string) =>
+    invoke<Semester>("assign_orphan_activities", { name }),
+  listCategories: () => invoke<Category[]>("list_categories"),
+
+  getReportOverview: (semesterId: number) =>
+    invoke<ReportOverview>("get_report_overview", { semesterId }),
+  listReportPhotos: (studentId: number, semesterId: number) =>
+    invoke<ReportActivityPhotos[]>("list_report_photos", {
+      studentId,
+      semesterId,
+    }),
+  selectReportPhoto: (
+    studentId: number,
+    photoId: number,
+    allowOverLimit = false,
+  ) =>
+    invoke<void>("select_report_photo", {
+      studentId,
+      photoId,
+      allowOverLimit,
+    }),
+  unselectReportPhoto: (studentId: number, photoId: number) =>
+    invoke<void>("unselect_report_photo", { studentId, photoId }),
+  setReportDone: (studentId: number, semesterId: number, done: boolean) =>
+    invoke<void>("set_report_done", { studentId, semesterId, done }),
+  listReportNotices: () => invoke<string[]>("list_report_notices"),
+  dismissReportNotices: () => invoke<void>("dismiss_report_notices"),
+  exportReports: (
+    semesterId: number,
+    destination: string,
+    scope: "all" | "complete" | "done",
+  ) =>
+    invoke<ReportExportSummary>("export_reports", {
+      semesterId,
+      destination,
+      scope,
+    }),
+
+  listBackups: () => invoke<BackupList>("list_backups"),
+  backupNow: () => invoke<BackupInfo>("backup_now"),
+  restoreBackup: (fileName: string) =>
+    invoke<void>("restore_backup", { fileName }),
 };
 
 export function assetUrl(path: string): string {

@@ -5,7 +5,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 
-APP_NAME="checklist"
+APP_NAME="Photo Coverage"
 SOURCE_APP="src-tauri/target/release/bundle/macos/${APP_NAME}.app"
 DEST_APP="/Applications/${APP_NAME}.app"
 

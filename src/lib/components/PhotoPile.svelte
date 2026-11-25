@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     api,
     errorMessage,
+    type FaceSuggestion,
     type Photo,
     type RosterEntry,
   } from "$lib/api";
@@ -11,15 +13,66 @@
   let {
     photos,
     roster,
+    suggestions = [],
     onchanged,
+    focusPhotoId = null,
   }: {
     photos: Photo[];
     roster: RosterEntry[];
+    suggestions?: FaceSuggestion[];
     onchanged: () => void;
+    focusPhotoId?: number | null;
   } = $props();
+
+  let flash = $state<number | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let byPhoto = $derived.by(() => {
+    const map = new Map<number, FaceSuggestion[]>();
+    for (const suggestion of suggestions) {
+      const list = map.get(suggestion.photoId) ?? [];
+      list.push(suggestion);
+      map.set(suggestion.photoId, list);
+    }
+    return map;
+  });
+
+  $effect(() => {
+    const target = focusPhotoId;
+    if (!target) return;
+    const element = document.getElementById(`photo-${target}`);
+    if (!element) return;
+    element.scrollIntoView({ behavior: "smooth", block: "center" });
+    flash = target;
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flash = null;
+      flashTimer = null;
+    }, 1400);
+  });
+
+  onDestroy(() => {
+    if (flashTimer) clearTimeout(flashTimer);
+  });
 
   let copiedId = $state<number | null>(null);
   let message = $state("");
+  let undo = $state<{
+    activityId: number;
+    path: string;
+    fileName: string;
+    studentIds: number[];
+  } | null>(null);
+  let undoing = $state(false);
+  let undoTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearUndo() {
+    if (undoTimer) clearTimeout(undoTimer);
+    undoTimer = null;
+    undo = null;
+  }
+
+  onDestroy(clearUndo);
 
   async function reveal(photo: Photo) {
     message = "";
@@ -49,11 +102,49 @@
 
   async function remove(photo: Photo) {
     message = "";
+    const snapshot = {
+      activityId: photo.activityId,
+      path: photo.path,
+      fileName: photo.fileName,
+      studentIds: [...photo.studentIds],
+    };
     try {
       await api.removePhoto(photo.id);
+      clearUndo();
+      undo = snapshot;
+      undoTimer = setTimeout(() => {
+        undo = null;
+        undoTimer = null;
+      }, 6000);
       onchanged();
     } catch (cause) {
       message = errorMessage(cause);
+    }
+  }
+
+  async function restoreRemoved() {
+    if (!undo) return;
+    const snapshot = undo;
+    undoing = true;
+    message = "";
+    try {
+      const photos = await api.addPhotos(snapshot.activityId, [snapshot.path]);
+      const restored = photos.find((photo) => photo.path === snapshot.path);
+      if (!restored) {
+        message =
+          "That file has moved or been deleted, so it could not be put back.";
+        clearUndo();
+        return;
+      }
+      if (snapshot.studentIds.length > 0) {
+        await api.setPhotoTags(restored.id, snapshot.studentIds);
+      }
+      clearUndo();
+      onchanged();
+    } catch (cause) {
+      message = errorMessage(cause);
+    } finally {
+      undoing = false;
     }
   }
 
@@ -75,6 +166,41 @@
       .filter((entry) => photo.studentIds.includes(entry.studentId))
       .map((entry) => entry.name);
   }
+
+  async function acceptChip(chip: FaceSuggestion) {
+    message = "";
+    try {
+      await api.acceptFace(chip.faceId, chip.studentId, "chip");
+      onchanged();
+    } catch (cause) {
+      message = errorMessage(cause);
+    }
+  }
+
+  async function rejectChip(chip: FaceSuggestion) {
+    message = "";
+    try {
+      await api.rejectFace(chip.faceId, chip.studentId);
+      onchanged();
+    } catch (cause) {
+      message = errorMessage(cause);
+    }
+  }
+
+  function provenance(source: string | undefined): string | null {
+    switch (source) {
+      case "face chip":
+        return "face";
+      case "review queue":
+        return "reviewed";
+      case "backfill":
+        return "backfilled";
+      case "was a face tag":
+        return "was a face tag";
+      default:
+        return null;
+    }
+  }
 </script>
 
 {#if message}
@@ -88,7 +214,11 @@
 {:else}
   <div class="grid">
     {#each photos as photo (photo.id)}
-      <figure class="tile">
+      <figure
+        class="tile"
+        class:flash={flash === photo.id}
+        id={`photo-${photo.id}`}
+      >
         <div class="image-wrap">
           <PhotoThumb {photo} onclick={() => reveal(photo)} />
           <div class="overlay">
@@ -109,6 +239,31 @@
           </div>
         </div>
         <figcaption>
+          {#if (byPhoto.get(photo.id) ?? []).length > 0}
+            <div class="suggestions">
+              {#each byPhoto.get(photo.id) ?? [] as chip (chip.faceId)}
+                <span class="suggestion">
+                  <button
+                    type="button"
+                    class="face-chip"
+                    title={`Tag ${chip.name} (${Math.round(chip.score * 100)}% match)`}
+                    onclick={() => acceptChip(chip)}
+                  >
+                    {chip.name}
+                    <span class="check" aria-hidden="true">✓</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="face-reject"
+                    title={`Not ${chip.name}`}
+                    onclick={() => rejectChip(chip)}
+                  >
+                    ✕
+                  </button>
+                </span>
+              {/each}
+            </div>
+          {/if}
           <details class="tagger">
             <summary title={taggedNames(photo).join(", ")}>
               {#if photo.studentIds.length === 0}
@@ -130,6 +285,14 @@
                         onchange={() => tag(photo, entry.studentId)}
                       />
                       <span>{entry.name}</span>
+                      {#if provenance(photo.tagSources[entry.studentId])}
+                        <span
+                          class="prov"
+                          title="This tag came with face evidence"
+                        >
+                          {provenance(photo.tagSources[entry.studentId])}
+                        </span>
+                      {/if}
                     </label>
                   </li>
                 {/each}
@@ -139,6 +302,20 @@
         </figcaption>
       </figure>
     {/each}
+  </div>
+{/if}
+
+{#if undo}
+  <div class="toast" role="status">
+    <span>Removed {undo.fileName}.</span>
+    <button
+      type="button"
+      class="undo"
+      onclick={restoreRemoved}
+      disabled={undoing}
+    >
+      {undoing ? "Undoing…" : "Undo"}
+    </button>
   </div>
 {/if}
 
@@ -244,6 +421,17 @@
     border: 1px solid var(--line);
     border-radius: 8px;
     box-shadow: 0 6px 18px rgba(28, 31, 26, 0.16);
+    transform-origin: bottom center;
+    transition:
+      opacity var(--motion-fast) var(--ease),
+      transform var(--motion-fast) var(--ease);
+  }
+
+  @starting-style {
+    .tag-menu {
+      opacity: 0;
+      transform: translateY(4px) scale(0.99);
+    }
   }
 
   .tag-menu label {
@@ -274,7 +462,133 @@
     color: var(--muted);
   }
 
+  .tile.flash {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    animation: tile-flash 1.4s var(--ease);
+  }
+
+  @keyframes tile-flash {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 rgba(47, 111, 94, 0);
+    }
+    20% {
+      box-shadow: 0 0 0 6px rgba(47, 111, 94, 0.28);
+    }
+  }
+
+  .suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .suggestion {
+    display: inline-flex;
+    align-items: stretch;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--accent-soft);
+    border: 1px solid rgba(47, 111, 94, 0.35);
+  }
+
+  .face-chip {
+    border: none;
+    background: transparent;
+    color: var(--accent-dark);
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 0.2rem 0.45rem 0.2rem 0.55rem;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+  }
+
+  .face-chip:hover {
+    background: rgba(47, 111, 94, 0.12);
+  }
+
+  .face-chip .check {
+    font-size: 0.68rem;
+  }
+
+  .face-reject {
+    border: none;
+    border-left: 1px solid rgba(47, 111, 94, 0.25);
+    background: transparent;
+    color: var(--accent-dark);
+    font-size: 0.62rem;
+    padding: 0 0.38rem;
+    cursor: pointer;
+  }
+
+  .face-reject:hover {
+    background: rgba(171, 67, 43, 0.14);
+    color: #8d3b25;
+  }
+
+  .prov {
+    margin-left: auto;
+    font-size: 0.58rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    padding: 0.04rem 0.3rem;
+    border-radius: 999px;
+    flex: none;
+  }
+
   .pile-empty {
     padding: 2rem 1.5rem;
+  }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 1.4rem;
+    transform: translateX(-50%);
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    padding: 0.6rem 0.75rem 0.6rem 1rem;
+    background: #22261f;
+    color: #fff;
+    border-radius: 12px;
+    box-shadow: 0 10px 28px rgba(28, 31, 26, 0.3);
+    font-size: 0.85rem;
+    animation: toast-in var(--motion) var(--ease);
+  }
+
+  @keyframes toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 8px);
+    }
+  }
+
+  .undo {
+    border: none;
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 700;
+    padding: 0.28rem 0.7rem;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .undo:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.26);
+  }
+
+  .undo:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
 </style>

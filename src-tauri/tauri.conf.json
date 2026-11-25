@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "checklist",
+  "productName": "Photo Coverage",
   "version": "0.1.0",
   "identifier": "com.scottjenkins.checklist",
   "build": {
@@ -37,12 +37,22 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": {
+      "../tools/face-eval/models/yunet.onnx": "models/yunet.onnx",
+      "../tools/face-eval/models/sface.onnx": "models/sface.onnx",
+      "../tools/face-eval/models/NOTICE.md": "models/NOTICE.md",
+      "../tools/face-eval/models/LICENSE-yunet.txt": "models/LICENSE-yunet.txt",
+      "../tools/face-eval/models/LICENSE-sface.txt": "models/LICENSE-sface.txt"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.4"
+    }
   }
 }

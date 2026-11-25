@@ -1,28 +1,45 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import { api, assetUrl, errorMessage, type ActivitySummary } from "$lib/api";
   import { formatDate, missingCount } from "$lib/utils";
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import ActivityForm from "$lib/components/ActivityForm.svelte";
+  import { semesters } from "$lib/semesters.svelte";
 
   let activities = $state<ActivitySummary[]>([]);
   let loading = $state(true);
   let error = $state("");
   let sort = $state<"date" | "name" | "missing">("date");
   let formOpen = $state(false);
+  let requestId = 0;
 
   async function reload() {
+    const mine = ++requestId;
     try {
-      activities = await api.listActivities();
+      const rows = await api.listActivities(semesters.selectedId);
+      if (mine !== requestId) return;
+      activities = rows;
       error = "";
     } catch (cause) {
+      if (mine !== requestId) return;
       error = errorMessage(cause);
     } finally {
-      loading = false;
+      if (mine === requestId) loading = false;
     }
   }
 
-  onMount(reload);
+  $effect(() => {
+    if (!semesters.loaded) return;
+    void semesters.selectedId;
+    loading = true;
+    void reload();
+  });
+
+  function onkeydown(event: KeyboardEvent) {
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (event.key.toLowerCase() !== "n" || formOpen) return;
+    event.preventDefault();
+    formOpen = true;
+  }
 
   let sorted = $derived.by(() => {
     const copy = [...activities];
@@ -40,10 +57,18 @@
   });
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="page-head">
   <div>
     <h1>Activities</h1>
-    <p class="muted">Sorted by {sort === "date" ? "date" : sort === "name" ? "name" : "missing students"}.</p>
+    <p class="muted">
+      {semesters.selected?.name ?? "All semesters"} · sorted by {sort === "date"
+        ? "date"
+        : sort === "name"
+          ? "name"
+          : "missing students"}.
+    </p>
   </div>
   <div class="actions">
     <label class="sort">
@@ -54,7 +79,12 @@
         <option value="missing">Most missing students</option>
       </select>
     </label>
-    <button class="btn primary" type="button" onclick={() => (formOpen = true)}>
+    <button
+      class="btn primary"
+      type="button"
+      title="New activity (⌘N)"
+      onclick={() => (formOpen = true)}
+    >
       New activity
     </button>
   </div>
@@ -65,10 +95,12 @@
 {/if}
 
 {#if loading}
-  <p class="muted">Loading activities…</p>
+  <p class="muted">Loading…</p>
 {:else if activities.length === 0}
   <div class="empty">
-    <p>No activities yet.</p>
+    <p>
+      No activities in {semesters.selected?.name ?? "any semester"} yet.
+    </p>
     <button class="btn primary" type="button" onclick={() => (formOpen = true)}>
       Create the first activity
     </button>
@@ -97,7 +129,15 @@
               total={activity.rosterCount}
             />
           </div>
-          <p class="muted date">{formatDate(activity.date)}</p>
+          <p class="muted date">
+            {formatDate(activity.date)}
+            {#if activity.semesterName}
+              · {activity.semesterName}
+            {/if}
+            {#if activity.categoryName}
+              · {activity.categoryName}
+            {/if}
+          </p>
           {#if activity.description}
             <p class="desc">{activity.description}</p>
           {/if}
@@ -113,6 +153,7 @@
 
 {#if formOpen}
   <ActivityForm
+    defaultSemesterId={semesters.selectedId}
     onclose={() => (formOpen = false)}
     onsaved={() => {
       formOpen = false;
@@ -160,12 +201,12 @@
     overflow: hidden;
     text-decoration: none;
     transition:
-      transform 0.12s ease,
-      box-shadow 0.12s ease;
+      transform var(--motion) var(--ease),
+      box-shadow var(--motion) var(--ease);
   }
 
   .card-link:hover {
-    transform: translateY(-2px);
+    transform: translateY(-2px) scale(1.01);
     box-shadow: 0 2px 4px rgba(34, 38, 31, 0.06), 0 16px 32px rgba(34, 38, 31, 0.1);
   }
 

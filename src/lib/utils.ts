@@ -29,3 +29,16 @@ export function initials(name: string): string {
     .slice(0, 2)
     .join("");
 }
+
+/** True when keyboard input is going into a field, so single-key shortcuts
+ * should stay out of the way. */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  return (
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.tagName === "SELECT" ||
+    element.isContentEditable
+  );
+}

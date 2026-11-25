@@ -66,7 +66,7 @@
   </p>
 
   {#if loading}
-    <p class="muted">Loading students…</p>
+    <p class="muted">Loading…</p>
   {:else if candidates.length === 0}
     <div class="empty">
       No students yet. Add students first, then come back to build the roster.

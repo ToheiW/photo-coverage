@@ -18,7 +18,7 @@
         await goto(`/activities/${last}`, { replaceState: true });
         return;
       }
-      const activities = await api.listActivities();
+      const activities = await api.listActivities(null);
       if (activities.length > 0) {
         await goto(`/activities/${activities[0].id}`, { replaceState: true });
         return;
