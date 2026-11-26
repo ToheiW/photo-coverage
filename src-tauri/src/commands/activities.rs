@@ -1,5 +1,6 @@
 use crate::coverage;
 use crate::db;
+use crate::export;
 use crate::faces;
 use crate::models::{ActivityDetail, ActivitySummary, RosterEntry};
 use crate::reports;
@@ -111,9 +112,11 @@ pub fn get_activity(state: State<'_, Db>, id: i64) -> CmdResult<ActivityDetail> 
 
     let photos = list_photos(&conn, id).map_err(sql_err)?;
     let faces = faces::activity_faces(&conn, id)?;
+    let export_name = export::safe_name(&activity.name);
 
     Ok(ActivityDetail {
         activity,
+        export_name,
         roster,
         photos,
         faces,

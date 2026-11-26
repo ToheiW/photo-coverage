@@ -184,6 +184,7 @@ export interface FaceProfile {
 
 export interface ActivityDetail {
   activity: ActivitySummary;
+  exportName: string;
   roster: RosterEntry[];
   photos: Photo[];
   faces: FaceActivity;

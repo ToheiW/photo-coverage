@@ -70,6 +70,7 @@ pub struct Photo {
 #[serde(rename_all = "camelCase")]
 pub struct ActivityDetail {
     pub activity: ActivitySummary,
+    pub export_name: String,
     pub roster: Vec<RosterEntry>,
     pub photos: Vec<Photo>,
     pub faces: FaceActivity,

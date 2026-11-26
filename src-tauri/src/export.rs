@@ -64,7 +64,8 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// Replaces characters macOS will not accept in a file or folder name.
+/// Replaces characters that are not accepted in a file or folder name.
+/// Dot-only names are rejected so joining them cannot leave the destination.
 pub fn safe_name(value: &str) -> String {
     let cleaned: String = value
         .chars()
@@ -77,7 +78,7 @@ pub fn safe_name(value: &str) -> String {
         })
         .collect();
     let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().all(|character| character == '.') {
         "Untitled".to_string()
     } else {
         trimmed.to_string()
@@ -281,5 +282,12 @@ mod tests {
     fn safe_names_replace_path_characters() {
         assert_eq!(safe_name("Ada / Grace: 2026"), "Ada - Grace- 2026");
         assert_eq!(safe_name("   "), "Untitled");
+    }
+
+    #[test]
+    fn safe_names_reject_dot_only_names() {
+        assert_eq!(safe_name("."), "Untitled");
+        assert_eq!(safe_name(".."), "Untitled");
+        assert_eq!(safe_name("..."), "Untitled");
     }
 }

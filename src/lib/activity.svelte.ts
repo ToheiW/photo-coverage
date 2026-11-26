@@ -136,12 +136,9 @@ export class ActivityStore {
     if (!this.detail) return;
     this.exportNotice = "";
     this.exportError = "";
-    const stem =
-      this.detail.activity.name.replace(/[\\/:*?"<>|]/g, "-").trim() ||
-      "coverage";
     const destination = await save({
       title: "Save coverage as CSV",
-      defaultPath: `${stem} coverage.csv`,
+      defaultPath: `${this.detail.exportName} coverage.csv`,
       filters: [{ name: "CSV", extensions: ["csv"] }],
     });
     if (typeof destination !== "string") return;
