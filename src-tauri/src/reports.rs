@@ -56,7 +56,7 @@ impl fmt::Display for ReportRefusal {
 /// One activity in a student's report. The category is optional here so the
 /// guard can still see an activity that lost its category; the wire projection
 /// drops those rows, which is what the screen has always received.
-pub struct Pick {
+pub struct ReportActivityRow {
     pub activity_id: i64,
     pub name: String,
     pub category_id: Option<i64>,
@@ -70,26 +70,26 @@ pub struct ReportState {
     pub name: String,
     pub picture_path: Option<String>,
     pub done: bool,
-    activities: Vec<Pick>,
+    activities: Vec<ReportActivityRow>,
 }
 
 impl ReportState {
-    fn categorised(&self) -> impl Iterator<Item = &Pick> {
+    fn categorised(&self) -> impl Iterator<Item = &ReportActivityRow> {
         self.activities
             .iter()
-            .filter(|pick| pick.category_id.is_some())
+            .filter(|activity| activity.category_id.is_some())
     }
 
     /// The rows a report screen shows: categorised activities only.
     pub fn report_activities(&self) -> Vec<ReportActivity> {
         self.categorised()
-            .filter_map(|pick| {
+            .filter_map(|activity| {
                 Some(ReportActivity {
-                    activity_id: pick.activity_id,
-                    name: pick.name.clone(),
-                    category_id: pick.category_id?,
-                    category_name: pick.category_name.clone()?,
-                    photo_count: pick.photo_count,
+                    activity_id: activity.activity_id,
+                    name: activity.name.clone(),
+                    category_id: activity.category_id?,
+                    category_name: activity.category_name.clone()?,
+                    photo_count: activity.photo_count,
                 })
             })
             .collect()
@@ -97,31 +97,34 @@ impl ReportState {
 
     /// Two activities from two different categories.
     pub fn completed(&self) -> bool {
-        let mut picks = self.categorised();
-        let Some(first) = picks.next() else {
+        let mut activities = self.categorised();
+        let Some(first) = activities.next() else {
             return false;
         };
-        let Some(second) = picks.next() else {
+        let Some(second) = activities.next() else {
             return false;
         };
-        picks.next().is_none() && first.category_id != second.category_id
+        activities.next().is_none() && first.category_id != second.category_id
     }
 
     /// One photo is worth a warning; more than three is worth a bigger one.
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
-        for pick in self.categorised() {
-            if pick.photo_count == 1 {
-                warnings.push(format!("1 photo in “{}”", pick.name));
-            } else if pick.photo_count > 3 {
-                warnings.push(format!("{} photos in “{}”", pick.photo_count, pick.name));
+        for activity in self.categorised() {
+            if activity.photo_count == 1 {
+                warnings.push(format!("1 photo in “{}”", activity.name));
+            } else if activity.photo_count > 3 {
+                warnings.push(format!(
+                    "{} photos in “{}”",
+                    activity.photo_count, activity.name
+                ));
             }
         }
         warnings
     }
 
     pub fn has_one_photo_activity(&self) -> bool {
-        self.categorised().any(|pick| pick.photo_count == 1)
+        self.categorised().any(|activity| activity.photo_count == 1)
     }
 
     /// What would stop this report following the rules. This reads every
@@ -135,8 +138,8 @@ impl ReportState {
 
         let mut missing_category = false;
         let mut by_category: Vec<(String, usize)> = Vec::new();
-        for pick in &self.activities {
-            match &pick.category_name {
+        for activity in &self.activities {
+            match &activity.category_name {
                 Some(name) => match by_category.iter_mut().find(|(known, _)| known == name) {
                     Some((_, count)) => *count += 1,
                     None => by_category.push((name.clone(), 1)),
@@ -154,6 +157,46 @@ impl ReportState {
         }
         issues
     }
+}
+
+/// The grouped activity rows behind a report: for every student (or just
+/// `only`), each activity that holds at least one chosen photo, with the
+/// number chosen. The semester overview and the selection guard both read
+/// this one query, so they cannot disagree about which activities a report
+/// holds.
+fn activity_rows(
+    conn: &Connection,
+    semester_id: i64,
+    only: Option<i64>,
+) -> Result<Vec<(i64, ReportActivityRow)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT rs.student_id, a.id, a.name, a.category_id, c.name, COUNT(*)
+             FROM report_selections rs
+             JOIN photos p ON p.id = rs.photo_id
+             JOIN activities a ON a.id = p.activity_id
+             LEFT JOIN categories c ON c.id = a.category_id
+             WHERE a.semester_id = ?1 AND (?2 IS NULL OR rs.student_id = ?2)
+             GROUP BY rs.student_id, a.id
+             ORDER BY a.date DESC, a.id DESC",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(params![semester_id, only], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                ReportActivityRow {
+                    activity_id: row.get(1)?,
+                    name: row.get(2)?,
+                    category_id: row.get(3)?,
+                    category_name: row.get(4)?,
+                    photo_count: row.get(5)?,
+                },
+            ))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())
 }
 
 /// Loads one student's report, or every active student's report in the
@@ -194,38 +237,9 @@ fn load(
             .map_err(|error| error.to_string())?
     };
 
-    let mut picks: HashMap<i64, Vec<Pick>> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT rs.student_id, a.id, a.name, a.category_id, c.name, COUNT(*)
-                 FROM report_selections rs
-                 JOIN photos p ON p.id = rs.photo_id
-                 JOIN activities a ON a.id = p.activity_id
-                 LEFT JOIN categories c ON c.id = a.category_id
-                 WHERE a.semester_id = ?1 AND (?2 IS NULL OR rs.student_id = ?2)
-                 GROUP BY rs.student_id, a.id
-                 ORDER BY a.date DESC, a.id DESC",
-            )
-            .map_err(|error| error.to_string())?;
-        let rows = stmt
-            .query_map(params![semester_id, only], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    Pick {
-                        activity_id: row.get(1)?,
-                        name: row.get(2)?,
-                        category_id: row.get(3)?,
-                        category_name: row.get(4)?,
-                        photo_count: row.get(5)?,
-                    },
-                ))
-            })
-            .map_err(|error| error.to_string())?;
-        for row in rows {
-            let (student_id, pick) = row.map_err(|error| error.to_string())?;
-            picks.entry(student_id).or_default().push(pick);
-        }
+    let mut by_student: HashMap<i64, Vec<ReportActivityRow>> = HashMap::new();
+    for (student_id, activity) in activity_rows(conn, semester_id, only)? {
+        by_student.entry(student_id).or_default().push(activity);
     }
 
     Ok(students
@@ -235,7 +249,7 @@ fn load(
             name,
             picture_path,
             done: done.contains(&student_id),
-            activities: picks.remove(&student_id).unwrap_or_default(),
+            activities: by_student.remove(&student_id).unwrap_or_default(),
         })
         .collect())
 }
@@ -356,55 +370,39 @@ pub fn select(
         return Ok(());
     }
 
-    let picks: Vec<(i64, String, i64, i64)> = {
-        let mut stmt = conn
-            .prepare(
-                "SELECT a.id, a.name, a.category_id, COUNT(*)
-                 FROM report_selections rs
-                 JOIN photos p ON p.id = rs.photo_id
-                 JOIN activities a ON a.id = p.activity_id
-                 WHERE rs.student_id = ?1 AND a.semester_id = ?2
-                 GROUP BY a.id
-                 ORDER BY a.date DESC, a.id DESC",
-            )
-            .map_err(unavailable)?;
-        let rows = stmt
-            .query_map(params![student_id, semester_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })
-            .map_err(unavailable)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(unavailable)?
-    };
+    let activities: Vec<ReportActivityRow> = activity_rows(conn, semester_id, Some(student_id))
+        .map_err(ReportRefusal::Unavailable)?
+        .into_iter()
+        .map(|(_, activity)| activity)
+        .collect();
 
-    if picks.len() >= 2 && !picks.iter().any(|pick| pick.0 == activity_id) {
-        return Err(ReportRefusal::TooManyActivities {
-            first: picks[0].1.clone(),
-            second: picks[1].1.clone(),
-        });
-    }
-
-    if let Some(other) = picks
-        .iter()
-        .find(|pick| pick.2 == category_id && pick.0 != activity_id)
+    if activities.len() >= 2
+        && !activities
+            .iter()
+            .any(|activity| activity.activity_id == activity_id)
     {
-        let category: String = conn
-            .query_row(
-                "SELECT name FROM categories WHERE id = ?1",
-                params![category_id],
-                |row| row.get(0),
-            )
-            .map_err(unavailable)?;
-        return Err(ReportRefusal::CategoryClash {
-            category,
-            other: other.1.clone(),
+        return Err(ReportRefusal::TooManyActivities {
+            first: activities[0].name.clone(),
+            second: activities[1].name.clone(),
         });
     }
 
-    let on_this_activity = picks
+    if let Some(other) = activities.iter().find(|activity| {
+        activity.category_id == Some(category_id) && activity.activity_id != activity_id
+    }) {
+        return Err(ReportRefusal::CategoryClash {
+            category: other
+                .category_name
+                .clone()
+                .unwrap_or_else(|| "that category".to_string()),
+            other: other.name.clone(),
+        });
+    }
+
+    let on_this_activity = activities
         .iter()
-        .find(|pick| pick.0 == activity_id)
-        .map(|pick| pick.3)
+        .find(|activity| activity.activity_id == activity_id)
+        .map(|activity| activity.photo_count)
         .unwrap_or(0);
     if on_this_activity >= 3 && !allow_over_limit {
         return Err(ReportRefusal::OverLimit);
@@ -651,6 +649,39 @@ mod tests {
         assert!(!states[1].done);
         assert_eq!(states[1].warnings().len(), 1);
         assert!(states[1].has_one_photo_activity());
+    }
+
+    #[test]
+    fn the_overview_and_the_guard_name_the_same_activities() {
+        let (conn, semester_id, english, ib) = scratch();
+        let art: i64 = conn
+            .query_row("SELECT id FROM categories WHERE name = 'Art'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let ada = student(&conn, "Ada");
+        let poems = activity(&conn, "Poems", semester_id, english);
+        let inquiry = activity(&conn, "Inquiry", semester_id, ib);
+        let sketch = activity(&conn, "Sketch", semester_id, art);
+        select(&conn, ada, photo(&conn, poems, "/tmp/a.jpg"), false).unwrap();
+        select(&conn, ada, photo(&conn, inquiry, "/tmp/b.jpg"), false).unwrap();
+        let extra = photo(&conn, sketch, "/tmp/c.jpg");
+
+        let overview: Vec<String> = state(&conn, ada, semester_id)
+            .unwrap()
+            .report_activities()
+            .into_iter()
+            .map(|activity| activity.name)
+            .collect();
+        assert_eq!(overview, vec!["Inquiry".to_string(), "Poems".to_string()]);
+
+        assert_eq!(
+            select(&conn, ada, extra, false).unwrap_err(),
+            ReportRefusal::TooManyActivities {
+                first: overview[0].clone(),
+                second: overview[1].clone(),
+            }
+        );
     }
 
     #[test]

@@ -3,7 +3,8 @@ pub mod geometry;
 
 use crate::db;
 use crate::models::{
-    FaceActivity, FaceBox, FaceCandidate, FaceJob, FaceProfile, FaceQueueItem, FaceReferenceItem,
+    FaceActivity, FaceBox, FaceCandidate, FaceJob, FaceQueueItem, FaceReferenceItem,
+    ReferenceGallery,
     FaceSuggestion,
 };
 use engine::{AnalysedPhoto, Engine};
@@ -128,32 +129,14 @@ pub fn start_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
         return load_job(&conn, activity_id);
     }
 
-    let current = db::face_job(&conn, activity_id).map_err(|error| error.to_string())?;
-    let total: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1",
-            params![activity_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    let analysed: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND id <= ?2",
-            params![activity_id, current.cursor_photo_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    conn.execute(
-        "UPDATE face_jobs SET total = ?2, analysed = ?3 WHERE activity_id = ?1",
-        params![activity_id, total, analysed],
-    )
-    .map_err(|error| error.to_string())?;
-
+    // Progress is derived from the cursor and the photos on record (ADR 0006),
+    // so a finished job restarts when photos arrived after it stopped.
+    let current = load_job(&conn, activity_id)?;
     if current.status == "running" {
-        return load_job(&conn, activity_id);
+        return Ok(current);
     }
-    if current.status == "done" && total <= analysed {
-        return load_job(&conn, activity_id);
+    if current.status == "done" && current.total <= current.analysed {
+        return Ok(current);
     }
 
     db::set_face_job_status(&conn, activity_id, "running", None)
@@ -228,16 +211,21 @@ pub fn enrolment_face(photo: &engine::AnalysedPhoto) -> Option<&engine::Detected
         .max_by(|left, right| (left.w * left.h).total_cmp(&(right.w * right.h)))
 }
 
-pub fn profile(conn: &Connection, student_id: i64) -> Result<FaceProfile, String> {
-    let consent: bool = conn
-        .query_row(
-            "SELECT face_consent FROM students WHERE id = ?1",
-            params![student_id],
-            |row| Ok(row.get::<_, i64>(0)? != 0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .ok_or("That student no longer exists.")?;
+/// Reads one child's face-consent flag, refusing when the child is gone.
+/// Every face path that needs the flag goes through here.
+fn consent(conn: &Connection, student_id: i64) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT face_consent FROM students WHERE id = ?1",
+        params![student_id],
+        |row| Ok(row.get::<_, i64>(0)? != 0),
+    )
+    .optional()
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "That student no longer exists.".to_string())
+}
+
+pub fn reference_gallery(conn: &Connection, student_id: i64) -> Result<ReferenceGallery, String> {
+    let consented = consent(conn, student_id)?;
 
     let mut stmt = conn
         .prepare(
@@ -278,8 +266,8 @@ pub fn profile(conn: &Connection, student_id: i64) -> Result<FaceProfile, String
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|error| error.to_string())?;
 
-    Ok(FaceProfile {
-        consent,
+    Ok(ReferenceGallery {
+        consent: consented,
         reference_count: rows.len() as i64,
         references: rows,
         floor: FLOOR,
@@ -293,16 +281,8 @@ pub fn set_consent(
     conn: &Connection,
     student_id: i64,
     enabled: bool,
-) -> Result<FaceProfile, String> {
-    let current: bool = conn
-        .query_row(
-            "SELECT face_consent FROM students WHERE id = ?1",
-            params![student_id],
-            |row| Ok(row.get::<_, i64>(0)? != 0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .ok_or("That student no longer exists.")?;
+) -> Result<ReferenceGallery, String> {
+    let current = consent(conn, student_id)?;
     db::set_face_consent(conn, student_id, enabled).map_err(|error| error.to_string())?;
     if enabled && !current {
         db::reset_all_analysis(conn).map_err(|error| error.to_string())?;
@@ -310,25 +290,16 @@ pub fn set_consent(
     if !enabled && current {
         db::forget_face_data(conn, student_id).map_err(|error| error.to_string())?;
     }
-    profile(conn, student_id)
+    reference_gallery(conn, student_id)
 }
 
 /// The whole enrolment workflow, on a worker connection so inference never
 /// holds the shared database lock.
-pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<FaceProfile, String> {
+pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<ReferenceGallery, String> {
     let runtime = app.state::<FaceRuntime>();
     let conn = open_worker_db(&runtime.db_path)?;
 
-    let consent: bool = conn
-        .query_row(
-            "SELECT face_consent FROM students WHERE id = ?1",
-            params![student_id],
-            |row| Ok(row.get::<_, i64>(0)? != 0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?
-        .ok_or("That student no longer exists.")?;
-    if !consent {
+    if !consent(&conn, student_id)? {
         return Err("Turn on face matching for this child first.".to_string());
     }
     if !Path::new(path).is_file() {
@@ -357,7 +328,7 @@ pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<FaceProfile
         &face.embedding,
         path,
     )?;
-    profile(&conn, student_id)
+    reference_gallery(&conn, student_id)
 }
 
 fn store(
@@ -551,25 +522,11 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
             }
         }
 
-        let total: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM photos WHERE activity_id = ?1",
-                params![activity_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-        let analysed: i64 = tx
-            .query_row(
-                "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND id <= ?2",
-                params![activity_id, photo_id],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
         let _ = tx.execute(
-            "UPDATE face_jobs SET cursor_photo_id = ?2, total = ?3, analysed = ?4,
+            "UPDATE face_jobs SET cursor_photo_id = ?2,
              status = 'running', message = NULL, updated_at = datetime('now')
              WHERE activity_id = ?1",
-            params![activity_id, photo_id, total, analysed],
+            params![activity_id, photo_id],
         );
         if tx.commit().is_err() {
             break;
@@ -1249,6 +1206,45 @@ mod tests {
         assert_eq!(job.analysed, 0);
     }
 
+    #[test]
+    fn a_job_is_done_only_when_the_cursor_covers_every_photo() {
+        use rusqlite::params;
+
+        let conn = memory();
+        conn.execute(
+            "INSERT INTO activities (name, date) VALUES ('Craft', '2026-11-26')",
+            [],
+        )
+        .unwrap();
+        let activity = conn.last_insert_rowid();
+        let mut ids = Vec::new();
+        for path in ["/tmp/a.heic", "/tmp/b.heic", "/tmp/c.heic"] {
+            conn.execute(
+                "INSERT INTO photos (activity_id, path) VALUES (?1, ?2)",
+                params![activity, path],
+            )
+            .unwrap();
+            ids.push(conn.last_insert_rowid());
+        }
+        db::ensure_face_job(&conn, activity).unwrap();
+        conn.execute(
+            "UPDATE face_jobs SET status = 'done', cursor_photo_id = ?2 WHERE activity_id = ?1",
+            params![activity, ids[2]],
+        )
+        .unwrap();
+
+        let covered = load_job(&conn, activity).unwrap();
+        assert_eq!((covered.total, covered.analysed), (3, 3));
+
+        conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (?1, ?2)",
+            params![activity, "/tmp/d.heic"],
+        )
+        .unwrap();
+        let uncovered = load_job(&conn, activity).unwrap();
+        assert_eq!((uncovered.total, uncovered.analysed), (4, 3));
+    }
+
     fn mark_analysed(conn: &Connection, photo: i64, activity: i64) {
         conn.execute(
             "UPDATE photos SET face_state = 'done', analysed_model = ?2 WHERE id = ?1",
@@ -1256,7 +1252,7 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "UPDATE face_jobs SET status = 'running', cursor_photo_id = ?2, analysed = 1
+            "UPDATE face_jobs SET status = 'running', cursor_photo_id = ?2
              WHERE activity_id = ?1",
             params![activity, photo],
         )
@@ -1293,8 +1289,8 @@ mod tests {
         db::ensure_face_job(&conn, activity).unwrap();
         mark_analysed(&conn, photo, activity);
 
-        let profile = set_consent(&conn, ada, true).unwrap();
-        assert!(profile.consent);
+        let gallery = set_consent(&conn, ada, true).unwrap();
+        assert!(gallery.consent);
         assert_eq!(analysis_mark(&conn, photo), None);
         assert_eq!(job_row(&conn, activity), ("idle".to_string(), 0));
 
@@ -1324,9 +1320,9 @@ mod tests {
         .unwrap();
         db::set_photo_count(&conn, activity, ada, 2).unwrap();
 
-        let profile = set_consent(&conn, ada, false).unwrap();
-        assert!(!profile.consent);
-        assert_eq!(profile.reference_count, 0);
+        let gallery = set_consent(&conn, ada, false).unwrap();
+        assert!(!gallery.consent);
+        assert_eq!(gallery.reference_count, 0);
 
         let (face_id, source): (Option<i64>, String) = conn
             .query_row(

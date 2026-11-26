@@ -19,7 +19,6 @@ fn photo_from_row(row: &Row) -> rusqlite::Result<Photo> {
     Ok(Photo {
         id: row.get(0)?,
         activity_id: row.get(1)?,
-        student_ids: Vec::new(),
         tag_sources: BTreeMap::new(),
         exists: Path::new(&path).is_file(),
         file_name,
@@ -56,7 +55,6 @@ pub(crate) fn list_photos(conn: &Connection, activity_id: i64) -> rusqlite::Resu
     }
     for photo in &mut photos {
         for (student_id, source) in by_photo.remove(&photo.id).unwrap_or_default() {
-            photo.student_ids.push(student_id);
             photo.tag_sources.insert(student_id, source);
         }
     }

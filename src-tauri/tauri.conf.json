@@ -20,18 +20,7 @@
       }
     ],
     "security": {
-      "csp": null,
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "$HOME/**",
-          "$PICTURE/**",
-          "$DESKTOP/**",
-          "$DOWNLOAD/**",
-          "$DOCUMENT/**",
-          "/Volumes/**"
-        ]
-      }
+      "csp": null
     }
   },
   "bundle": {

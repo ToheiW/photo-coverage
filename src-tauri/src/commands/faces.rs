@@ -1,6 +1,6 @@
 use crate::db;
 use crate::faces;
-use crate::models::{FaceActivity, FaceJob, FaceProfile};
+use crate::models::{FaceActivity, FaceJob, ReferenceGallery};
 use tauri::{AppHandle, State};
 
 use super::{lock, sql_err, CmdResult, Db};
@@ -63,9 +63,12 @@ pub fn undo_face_tags(state: State<'_, Db>, activity_id: i64) -> CmdResult<i64> 
 }
 
 #[tauri::command]
-pub fn get_face_profile(state: State<'_, Db>, student_id: i64) -> CmdResult<FaceProfile> {
+pub fn get_reference_gallery(
+    state: State<'_, Db>,
+    student_id: i64,
+) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
-    faces::profile(&conn, student_id)
+    faces::reference_gallery(&conn, student_id)
 }
 
 #[tauri::command]
@@ -73,7 +76,7 @@ pub fn set_face_consent(
     state: State<'_, Db>,
     student_id: i64,
     enabled: bool,
-) -> CmdResult<FaceProfile> {
+) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
     faces::set_consent(&conn, student_id, enabled)
 }
@@ -83,7 +86,7 @@ pub fn add_enrolment_photo(
     app: AppHandle,
     student_id: i64,
     path: String,
-) -> CmdResult<FaceProfile> {
+) -> CmdResult<ReferenceGallery> {
     faces::enrol(&app, student_id, &path)
 }
 
@@ -92,15 +95,15 @@ pub fn remove_face_reference(
     state: State<'_, Db>,
     student_id: i64,
     face_id: i64,
-) -> CmdResult<FaceProfile> {
+) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
     db::remove_face_reference(&conn, student_id, face_id).map_err(sql_err)?;
-    faces::profile(&conn, student_id)
+    faces::reference_gallery(&conn, student_id)
 }
 
 #[tauri::command]
-pub fn forget_face_data(state: State<'_, Db>, student_id: i64) -> CmdResult<FaceProfile> {
+pub fn forget_face_data(state: State<'_, Db>, student_id: i64) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
     db::forget_face_data(&conn, student_id).map_err(sql_err)?;
-    faces::profile(&conn, student_id)
+    faces::reference_gallery(&conn, student_id)
 }

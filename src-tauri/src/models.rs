@@ -59,7 +59,6 @@ pub struct RosterEntry {
 pub struct Photo {
     pub id: i64,
     pub activity_id: i64,
-    pub student_ids: Vec<i64>,
     pub tag_sources: BTreeMap<i64, String>,
     pub path: String,
     pub file_name: String,
@@ -93,7 +92,7 @@ pub struct StudentHistoryEntry {
 pub struct StudentDetail {
     pub student: Student,
     pub history: Vec<StudentHistoryEntry>,
-    pub face: FaceProfile,
+    pub face: ReferenceGallery,
 }
 
 #[derive(Serialize)]
@@ -254,7 +253,7 @@ pub struct FaceReferenceItem {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FaceProfile {
+pub struct ReferenceGallery {
     pub consent: bool,
     pub reference_count: i64,
     pub references: Vec<FaceReferenceItem>,

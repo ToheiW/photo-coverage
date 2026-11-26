@@ -122,7 +122,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
         let photos = list_photos(&conn, activity_id)
             .map_err(sql_err)?
             .into_iter()
-            .filter(|photo| photo.student_ids.contains(&id))
+            .filter(|photo| photo.tag_sources.contains_key(&id))
             .collect();
         history.push(StudentHistoryEntry {
             activity_id,
@@ -135,7 +135,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
         });
     }
 
-    let face = faces::profile(&conn, id)?;
+    let face = faces::reference_gallery(&conn, id)?;
     Ok(StudentDetail {
         student,
         history,

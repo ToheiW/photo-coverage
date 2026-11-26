@@ -94,8 +94,6 @@ CREATE TABLE IF NOT EXISTS face_jobs (
     activity_id     INTEGER PRIMARY KEY REFERENCES activities(id) ON DELETE CASCADE,
     status          TEXT NOT NULL DEFAULT 'idle',
     cursor_photo_id INTEGER NOT NULL DEFAULT 0,
-    total           INTEGER NOT NULL DEFAULT 0,
-    analysed        INTEGER NOT NULL DEFAULT 0,
     message         TEXT,
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -136,7 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_faces_matched ON faces(matched_student_id);
 CREATE INDEX IF NOT EXISTS idx_face_references_student ON face_references(student_id);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -165,6 +163,10 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     ensure_column(conn, "photos", "analysed_model", "TEXT")?;
     ensure_column(conn, "photo_tags", "face_id", "INTEGER REFERENCES faces(id) ON DELETE SET NULL")?;
     ensure_column(conn, "photo_tags", "source", "TEXT NOT NULL DEFAULT 'manual'")?;
+    // Progress is derived from the cursor and the photo count now (ADR 0006),
+    // so the stored counters have no reader left.
+    drop_column_if_present(conn, "face_jobs", "total")?;
+    drop_column_if_present(conn, "face_jobs", "analysed")?;
     conn.execute_batch(
         "INSERT OR IGNORE INTO categories (name, position) VALUES
              ('English', 1), ('IB', 2), ('Art', 3);
@@ -189,8 +191,24 @@ fn ensure_column(conn: &Connection, table: &str, column: &str, declaration: &str
     conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"))
 }
 
-fn has_legacy_photo_student(conn: &Connection) -> Result<bool> {
-    let mut stmt = conn.prepare("PRAGMA table_info(photos)")?;
+/// Drops a column only when an older database still has it. The table and
+/// column names are fixed strings, never user input.
+fn drop_column_if_present(conn: &Connection, table: &str, column: &str) -> Result<()> {
+    if !column_exists(conn, table, column)? {
+        return Ok(());
+    }
+    conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>>>()?;
+    Ok(names.iter().any(|name| name == column))
+}
+
+fn has_legacy_photo_student(conn: &Connection) -> Result<bool> {    let mut stmt = conn.prepare("PRAGMA table_info(photos)")?;
     let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
     let columns = names.collect::<Result<Vec<_>>>()?;
     Ok(columns.iter().any(|name| name == "student_id"))
@@ -358,8 +376,6 @@ use crate::faces::{BACKFILL, DUPLICATE_SIMILARITY, FACE_CHIP, GALLERY_CAP, REVIE
 pub struct FaceJobRow {
     pub status: String,
     pub cursor_photo_id: i64,
-    pub total: i64,
-    pub analysed: i64,
     pub message: Option<String>,
 }
 
@@ -401,7 +417,7 @@ pub fn set_face_consent(conn: &Connection, student_id: i64, enabled: bool) -> Re
 pub fn reset_all_analysis(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "UPDATE photos SET face_state = NULL, unreadable_reason = NULL, analysed_model = NULL;
-         UPDATE face_jobs SET status = 'idle', cursor_photo_id = 0, analysed = 0, message = NULL;",
+         UPDATE face_jobs SET status = 'idle', cursor_photo_id = 0, message = NULL;",
     )
 }
 
@@ -409,7 +425,7 @@ pub fn reset_all_analysis(conn: &Connection) -> Result<()> {
 /// on their next visit rather than comparing across two vector spaces.
 pub fn invalidate_stale_face_models(conn: &Connection, model: &str) -> Result<()> {
     conn.execute(
-        "UPDATE face_jobs SET status = 'idle', cursor_photo_id = 0, analysed = 0, message = NULL
+        "UPDATE face_jobs SET status = 'idle', cursor_photo_id = 0, message = NULL
          WHERE activity_id IN (
              SELECT DISTINCT activity_id FROM photos
              WHERE analysed_model IS NOT NULL AND analysed_model <> ?1
@@ -435,16 +451,14 @@ pub fn ensure_face_job(conn: &Connection, activity_id: i64) -> Result<()> {
 pub fn face_job(conn: &Connection, activity_id: i64) -> Result<FaceJobRow> {
     ensure_face_job(conn, activity_id)?;
     conn.query_row(
-        "SELECT status, cursor_photo_id, total, analysed, message
+        "SELECT status, cursor_photo_id, message
          FROM face_jobs WHERE activity_id = ?1",
         params![activity_id],
         |row| {
             Ok(FaceJobRow {
                 status: row.get(0)?,
                 cursor_photo_id: row.get(1)?,
-                total: row.get(2)?,
-                analysed: row.get(3)?,
-                message: row.get(4)?,
+                message: row.get(2)?,
             })
         },
     )
@@ -469,7 +483,7 @@ pub fn reset_face_job(conn: &Connection, activity_id: i64) -> Result<()> {
     ensure_face_job(conn, activity_id)?;
     conn.execute(
         "UPDATE face_jobs
-         SET status = 'idle', cursor_photo_id = 0, total = 0, analysed = 0, message = NULL
+         SET status = 'idle', cursor_photo_id = 0, message = NULL
          WHERE activity_id = ?1",
         params![activity_id],
     )?;
@@ -1165,6 +1179,46 @@ mod tests {
             )
             .unwrap();
         assert!(index);
+    }
+
+    #[test]
+    fn migration_drops_the_stored_progress_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE face_jobs (
+                 activity_id     INTEGER PRIMARY KEY,
+                 status          TEXT NOT NULL DEFAULT 'idle',
+                 cursor_photo_id INTEGER NOT NULL DEFAULT 0,
+                 total           INTEGER NOT NULL DEFAULT 0,
+                 analysed        INTEGER NOT NULL DEFAULT 0,
+                 message         TEXT,
+                 updated_at      TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO face_jobs (activity_id, status, cursor_photo_id, total, analysed)
+                 VALUES (7, 'done', 5, 9, 4);
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(face_jobs)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(!columns.iter().any(|name| name == "total"));
+        assert!(!columns.iter().any(|name| name == "analysed"));
+        let (status, cursor): (String, i64) = conn
+            .query_row(
+                "SELECT status, cursor_photo_id FROM face_jobs WHERE activity_id = 7",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), cursor), ("done", 5));
     }
 
     #[test]

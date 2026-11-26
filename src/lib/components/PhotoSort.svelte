@@ -7,6 +7,7 @@
     type RosterEntry,
   } from "$lib/api";
   import PhotoThumb from "./PhotoThumb.svelte";
+  import { taggedStudentIds } from "$lib/utils";
 
   let { photos, roster }: { photos: Photo[]; roster: RosterEntry[] } = $props();
 
@@ -21,12 +22,14 @@
         key: `student-${entry.studentId}`,
         name: entry.name,
         photos: photos.filter((photo) =>
-          photo.studentIds.includes(entry.studentId),
+          taggedStudentIds(photo).includes(entry.studentId),
         ),
       }))
       .filter((group) => group.photos.length > 0);
 
-    const untagged = photos.filter((photo) => photo.studentIds.length === 0);
+    const untagged = photos.filter(
+      (photo) => taggedStudentIds(photo).length === 0,
+    );
     if (untagged.length > 0) {
       tagged.push({ key: "untagged", name: "Untagged", photos: untagged });
     }

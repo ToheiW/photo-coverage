@@ -31,6 +31,7 @@ export class ActivityStore {
   #activityId: number;
   #opened = false;
   #disposed = false;
+  #kickoffTimer: ReturnType<typeof setTimeout> | null = null;
   #faceTimer: ReturnType<typeof setTimeout> | null = null;
   #countRose: ((studentId: number) => void) | null = null;
 
@@ -84,8 +85,12 @@ export class ActivityStore {
       if (!this.#opened) {
         this.#opened = true;
         // Give the grid a moment to fetch its previews before the analyser
-        // starts competing for the same CPU and disk.
-        setTimeout(() => void this.beginFaceWork(), ANALYSIS_KICKOFF_MS);
+        // starts competing for the same CPU and disk. The timer is owned here
+        // so disposal can cancel it.
+        this.#kickoffTimer = setTimeout(() => {
+          this.#kickoffTimer = null;
+          void this.beginFaceWork();
+        }, ANALYSIS_KICKOFF_MS);
       }
     } catch (cause) {
       this.detail = null;
@@ -168,6 +173,7 @@ export class ActivityStore {
   }
 
   async beginFaceWork(): Promise<void> {
+    if (this.#disposed) return;
     if (!this.detail || this.detail.faces.job.consentedChildren === 0) return;
     const job = this.detail.faces.job;
     if (job.status === "running") {
@@ -176,7 +182,7 @@ export class ActivityStore {
     }
     // Compare with the photos on screen, not the stored totals: a job that
     // finished before photos were dropped in has to start again.
-    if (job.status === "done" && job.analysed >= this.detail.photos.length) {
+    if (job.status === "done" && job.analysed >= job.total) {
       return;
     }
     try {
@@ -204,9 +210,14 @@ export class ActivityStore {
     }
   }
 
-  /** Stops the analysis polling. Late results land in state nobody renders. */
+  /**
+   * Stops observing: cancels the pending kickoff and polling. A job that is
+   * already running keeps running; the next open picks it up again.
+   */
   dispose(): void {
     this.#disposed = true;
+    if (this.#kickoffTimer) clearTimeout(this.#kickoffTimer);
+    this.#kickoffTimer = null;
     if (this.#faceTimer) clearTimeout(this.#faceTimer);
     this.#faceTimer = null;
   }

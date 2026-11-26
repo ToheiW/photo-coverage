@@ -232,7 +232,6 @@ pub fn export_reports(
     let states = reports::semester_states(&conn, semester_id)?;
 
     let mut files: Vec<export::ReportStudentFiles> = Vec::new();
-    let mut warnings_by_student: Vec<Vec<String>> = Vec::new();
 
     for state in &states {
         if state.report_activities().is_empty() {
@@ -293,10 +292,11 @@ pub fn export_reports(
             student_files.push((PathBuf::from(path), file_name));
         }
 
-        warnings_by_student.push(state.warnings());
         files.push(export::ReportStudentFiles {
             name: state.name.clone(),
+            folder: safe_student,
             files: student_files,
+            warnings: state.warnings(),
         });
     }
 
@@ -304,12 +304,12 @@ pub fn export_reports(
         return Err("No students match that choice yet.".to_string());
     }
 
-    let copied = export::copy_reports(Path::new(&destination), &files)
+    let copied = export::copy_reports(Path::new(&destination), files)
         .map_err(|error| format!("Could not export the reports: {error}"))?;
 
     let mut exported = Vec::new();
     let mut total_missing = Vec::new();
-    for (index, result) in copied.into_iter().enumerate() {
+    for result in copied {
         if !result.missing.is_empty() {
             for name in &result.missing {
                 total_missing.push(format!("{}: {name}", result.name));
@@ -319,7 +319,7 @@ pub fn export_reports(
             name: result.name,
             copied: result.copied,
             missing: result.missing,
-            warnings: warnings_by_student.get(index).cloned().unwrap_or_default(),
+            warnings: result.warnings,
         });
     }
 

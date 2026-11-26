@@ -6,7 +6,7 @@
     api,
     mediaUrl,
     errorMessage,
-    type FaceProfile,
+    type ReferenceGallery,
     type Photo,
     type StudentDetail,
   } from "$lib/api";
@@ -26,8 +26,8 @@
   let faceMessage = $state("");
   let forgetOpen = $state(false);
 
-  function applyProfile(profile: FaceProfile) {
-    if (detail) detail.face = profile;
+  function applyGallery(gallery: ReferenceGallery) {
+    if (detail) detail.face = gallery;
   }
 
   async function toggleConsent() {
@@ -36,7 +36,7 @@
     faceMessage = "";
     try {
       const enabled = !detail.face.consent;
-      applyProfile(await api.setFaceConsent(detail.student.id, enabled));
+      applyGallery(await api.setFaceConsent(detail.student.id, enabled));
       faceMessage = enabled
         ? "Face matching is on. Photos will be re-checked as activities open."
         : "Face data for this child has been removed.";
@@ -64,7 +64,7 @@
     faceMessage = "";
     try {
       const before = detail.face.referenceCount;
-      applyProfile(await api.addEnrolmentPhoto(detail.student.id, picked));
+      applyGallery(await api.addEnrolmentPhoto(detail.student.id, picked));
       faceMessage =
         detail.face.referenceCount > before
           ? "Added a reference photo. Photos will be re-checked as activities open."
@@ -81,7 +81,7 @@
     faceBusy = true;
     faceMessage = "";
     try {
-      applyProfile(await api.removeFaceReference(detail.student.id, faceId));
+      applyGallery(await api.removeFaceReference(detail.student.id, faceId));
     } catch (cause) {
       faceMessage = errorMessage(cause);
     } finally {
@@ -94,7 +94,7 @@
     faceBusy = true;
     faceMessage = "";
     try {
-      applyProfile(await api.forgetFaceData(detail.student.id));
+      applyGallery(await api.forgetFaceData(detail.student.id));
       forgetOpen = false;
       faceMessage = "Face data for this child has been removed.";
     } catch (cause) {

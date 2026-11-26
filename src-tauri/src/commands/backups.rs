@@ -1,7 +1,7 @@
 use crate::backup;
 use crate::db;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
 use super::{lock, sql_err, CmdResult, Db};
@@ -31,12 +31,13 @@ fn backup_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(documents.join(backup::FOLDER_NAME))
 }
 
-fn backup_info(entry: backup::FileEntry) -> BackupInfo {
+/// The one mapping from a backup file to the wire shape. The list and the
+/// single read both go through it.
+fn backup_info(file_name: String, size: u64, modified: Option<SystemTime>) -> BackupInfo {
     BackupInfo {
-        file_name: entry.file_name,
-        size_bytes: entry.size,
-        modified_ms: entry
-            .modified
+        file_name,
+        size_bytes: size,
+        modified_ms: modified
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|age| age.as_millis() as u64)
             .unwrap_or(0),
@@ -45,18 +46,13 @@ fn backup_info(entry: backup::FileEntry) -> BackupInfo {
 
 fn backup_info_at(path: &Path) -> BackupInfo {
     let metadata = std::fs::metadata(path).ok();
-    BackupInfo {
-        file_name: path
-            .file_name()
+    backup_info(
+        path.file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        size_bytes: metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
-        modified_ms: metadata
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|age| age.as_millis() as u64)
-            .unwrap_or(0),
-    }
+        metadata.as_ref().map(|meta| meta.len()).unwrap_or(0),
+        metadata.and_then(|meta| meta.modified().ok()),
+    )
 }
 
 #[tauri::command]
@@ -64,7 +60,10 @@ pub fn list_backups(app: AppHandle) -> CmdResult<BackupList> {
     let dir = backup_dir(&app)?;
     Ok(BackupList {
         dir: dir.to_string_lossy().into_owned(),
-        backups: backup::list(&dir).into_iter().map(backup_info).collect(),
+        backups: backup::list(&dir)
+            .into_iter()
+            .map(|entry| backup_info(entry.file_name, entry.size, entry.modified))
+            .collect(),
     })
 }
 

@@ -115,7 +115,6 @@ export interface RosterEntry {
 export interface Photo {
   id: number;
   activityId: number;
-  studentIds: number[];
   tagSources: Record<number, string>;
   path: string;
   fileName: string;
@@ -175,7 +174,7 @@ export interface FaceReferenceItem {
   box: FaceBox;
 }
 
-export interface FaceProfile {
+export interface ReferenceGallery {
   consent: boolean;
   referenceCount: number;
   references: FaceReferenceItem[];
@@ -203,7 +202,7 @@ export interface StudentHistoryEntry {
 export interface StudentDetail {
   student: Student;
   history: StudentHistoryEntry[];
-  face: FaceProfile;
+  face: ReferenceGallery;
 }
 
 export interface ActivityInput {
@@ -293,16 +292,16 @@ export const api = {
   dismissFace: (faceId: number) => invoke<void>("dismiss_face", { faceId }),
   undoFaceTags: (activityId: number) =>
     invoke<number>("undo_face_tags", { activityId }),
-  getFaceProfile: (studentId: number) =>
-    invoke<FaceProfile>("get_face_profile", { studentId }),
+  getReferenceGallery: (studentId: number) =>
+    invoke<ReferenceGallery>("get_reference_gallery", { studentId }),
   setFaceConsent: (studentId: number, enabled: boolean) =>
-    invoke<FaceProfile>("set_face_consent", { studentId, enabled }),
+    invoke<ReferenceGallery>("set_face_consent", { studentId, enabled }),
   addEnrolmentPhoto: (studentId: number, path: string) =>
-    invoke<FaceProfile>("add_enrolment_photo", { studentId, path }),
+    invoke<ReferenceGallery>("add_enrolment_photo", { studentId, path }),
   removeFaceReference: (studentId: number, faceId: number) =>
-    invoke<FaceProfile>("remove_face_reference", { studentId, faceId }),
+    invoke<ReferenceGallery>("remove_face_reference", { studentId, faceId }),
   forgetFaceData: (studentId: number) =>
-    invoke<FaceProfile>("forget_face_data", { studentId }),
+    invoke<ReferenceGallery>("forget_face_data", { studentId }),
 
   getLastActivityId: () => invoke<number | null>("get_last_activity_id"),
   setLastActivityId: (activityId: number) =>

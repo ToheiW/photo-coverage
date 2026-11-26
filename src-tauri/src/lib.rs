@@ -5,6 +5,7 @@ mod db;
 mod export;
 mod faces;
 mod models;
+mod photo_cache;
 mod preview;
 mod reports;
 
@@ -120,6 +121,16 @@ pub fn run() {
             restore_window_frame(app.handle(), &connection);
             let models_dir = faces::resolve_models_dir(app.handle());
             let face_cache = data_dir.join("face-cache");
+            // Both caches are derived from photo files, so stale entries are
+            // swept on a thread of their own rather than delaying the window.
+            {
+                let previews = data_dir.join("previews");
+                let faces_cache = face_cache.clone();
+                std::thread::spawn(move || {
+                    photo_cache::sweep(&previews, photo_cache::MAX_AGE);
+                    photo_cache::sweep(&faces_cache, photo_cache::MAX_AGE);
+                });
+            }
             app.manage(faces::FaceRuntime::new(
                 db_path.clone(),
                 models_dir,
@@ -183,7 +194,7 @@ pub fn run() {
             commands::faces::reject_face,
             commands::faces::dismiss_face,
             commands::faces::undo_face_tags,
-            commands::faces::get_face_profile,
+            commands::faces::get_reference_gallery,
             commands::faces::set_face_consent,
             commands::faces::add_enrolment_photo,
             commands::faces::remove_face_reference,

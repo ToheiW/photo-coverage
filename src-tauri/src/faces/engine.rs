@@ -243,8 +243,7 @@ pub fn decode_for_inference(path: &Path, cache_dir: &Path) -> Result<RgbImage, S
     ))
 }
 
-fn decoded_source(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
-    let extension = path
+fn decoded_source(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {    let extension = path
         .extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
@@ -259,7 +258,7 @@ fn decoded_source(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|age| age.as_secs())
         .unwrap_or(0);
-    let target = cache_dir.join(format!("{}-{modified}.jpg", fingerprint(path)));
+    let target = cache_dir.join(format!("{}-{modified}.jpg", crate::photo_cache::fingerprint(path)));
     if target.is_file() {
         return Ok(target);
     }
@@ -278,15 +277,6 @@ fn decoded_source(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
         return Err("This HEIC photo could not be decoded on this Mac.".to_string());
     }
     Ok(target)
-}
-
-pub fn fingerprint(path: &Path) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in path.to_string_lossy().bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
 }
 
 #[cfg(test)]

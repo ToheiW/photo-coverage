@@ -9,6 +9,7 @@
     type RosterEntry,
   } from "$lib/api";
   import PhotoThumb from "./PhotoThumb.svelte";
+  import { taggedStudentIds } from "$lib/utils";
 
   let {
     photos,
@@ -61,7 +62,7 @@
     activityId: number;
     path: string;
     fileName: string;
-    studentIds: number[];
+    taggedIds: number[];
   } | null>(null);
   let undoing = $state(false);
   let undoTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,7 +107,7 @@
       activityId: photo.activityId,
       path: photo.path,
       fileName: photo.fileName,
-      studentIds: [...photo.studentIds],
+      taggedIds: taggedStudentIds(photo),
     };
     try {
       await api.removePhoto(photo.id);
@@ -136,8 +137,8 @@
         clearUndo();
         return;
       }
-      if (snapshot.studentIds.length > 0) {
-        await api.setPhotoTags(restored.id, snapshot.studentIds);
+      if (snapshot.taggedIds.length > 0) {
+        await api.setPhotoTags(restored.id, snapshot.taggedIds);
       }
       clearUndo();
       onchanged();
@@ -150,9 +151,10 @@
 
   async function tag(photo: Photo, studentId: number) {
     message = "";
-    const next = photo.studentIds.includes(studentId)
-      ? photo.studentIds.filter((id) => id !== studentId)
-      : [...photo.studentIds, studentId];
+    const current = taggedStudentIds(photo);
+    const next = current.includes(studentId)
+      ? current.filter((id) => id !== studentId)
+      : [...current, studentId];
     try {
       await api.setPhotoTags(photo.id, next);
       onchanged();
@@ -163,7 +165,7 @@
 
   function taggedNames(photo: Photo): string[] {
     return roster
-      .filter((entry) => photo.studentIds.includes(entry.studentId))
+      .filter((entry) => photo.tagSources[entry.studentId] !== undefined)
       .map((entry) => entry.name);
   }
 
@@ -266,7 +268,7 @@
           {/if}
           <details class="tagger">
             <summary title={taggedNames(photo).join(", ")}>
-              {#if photo.studentIds.length === 0}
+              {#if taggedStudentIds(photo).length === 0}
                 <span class="untagged">Untagged</span>
               {:else}
                 {taggedNames(photo).join(", ")}
@@ -281,7 +283,7 @@
                     <label>
                       <input
                         type="checkbox"
-                        checked={photo.studentIds.includes(entry.studentId)}
+                        checked={photo.tagSources[entry.studentId] !== undefined}
                         onchange={() => tag(photo, entry.studentId)}
                       />
                       <span>{entry.name}</span>

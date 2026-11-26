@@ -1,4 +1,4 @@
-import type { ActivitySummary } from "./api";
+import type { ActivitySummary, Photo } from "./api";
 
 export function missingCount(activity: ActivitySummary): number {
   return Math.max(0, activity.rosterCount - activity.photographedCount);
@@ -7,6 +7,12 @@ export function missingCount(activity: ActivitySummary): number {
 /** Mirrors the coverage predicate: a roster row with a positive count is photographed. */
 export function isPhotographed(photoCount: number): boolean {
   return photoCount > 0;
+}
+
+/** The children tagged on a photo, derived from the provenance map so the
+ * ids and their sources cannot disagree. */
+export function taggedStudentIds(photo: Photo): number[] {
+  return Object.keys(photo.tagSources).map(Number);
 }
 
 export function formatDate(iso: string): string {

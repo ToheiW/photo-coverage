@@ -65,7 +65,7 @@ fn preview_jpeg(path: &Path, cache: &Path) -> Result<PathBuf, String> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|age| age.as_secs())
         .unwrap_or(0);
-    let stem = format!("{}-{}-{}", super::faces::engine::fingerprint(path), modified, PREVIEW_SIDE);
+    let stem = format!("{}-{}-{}", crate::photo_cache::fingerprint(path), modified, PREVIEW_SIDE);
     let target = cache.join(format!("{stem}.jpg"));
     if target.is_file() {
         return Ok(target);

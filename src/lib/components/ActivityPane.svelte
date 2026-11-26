@@ -232,15 +232,14 @@
         {#each activity.rows as row (row.studentId)}
           <li
             class="person"
-            class:done={row.photoCount > 0}
+            class:photographed={row.photoCount > 0}
             class:pop={popped.includes(row.studentId)}
             in:fade={{ duration: 150 }}
             out:fade={{ duration: 120 }}
           >
             <button
               type="button"
-              class="tick"
-              class:on={row.photoCount > 0}
+              class="mark"
               aria-label={row.photoCount > 0
                 ? `Mark ${row.name} as not photographed`
                 : `Mark ${row.name} as photographed`}
@@ -573,7 +572,7 @@
     }
   }
 
-  .person.pop .tick,
+  .person.pop .mark,
   .person.pop .count {
     animation: count-pop var(--motion) var(--ease);
   }
@@ -590,11 +589,11 @@
     }
   }
 
-  .person.done .who-name {
+  .person.photographed .who-name {
     color: var(--muted);
   }
 
-  .tick {
+  .mark {
     width: 24px;
     height: 24px;
     border-radius: 50%;
@@ -610,7 +609,7 @@
     flex: none;
   }
 
-  .tick.on {
+  .person.photographed .mark {
     background: var(--accent);
     border-color: var(--accent);
   }

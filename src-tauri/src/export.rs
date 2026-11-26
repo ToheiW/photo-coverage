@@ -85,27 +85,34 @@ pub fn safe_name(value: &str) -> String {
     }
 }
 
-/// One student's report files: the source path and the name to write.
+/// One student's report export entry: everything the copy and the summary
+/// need, so nothing is ever matched by position.
 pub struct ReportStudentFiles {
+    /// The display name, as the summary reports it.
     pub name: String,
+    /// The folder name, already sanitised by the caller.
+    pub folder: String,
     pub files: Vec<(PathBuf, String)>,
+    pub warnings: Vec<String>,
 }
 
 pub struct ReportStudentResult {
     pub name: String,
     pub copied: i64,
     pub missing: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
 /// Writes one folder per student into `destination`, merging with anything
 /// already there. Files are overwritten by name; missing sources are reported.
+/// Each result carries its own warnings back out.
 pub fn copy_reports(
     destination: &Path,
-    students: &[ReportStudentFiles],
+    students: Vec<ReportStudentFiles>,
 ) -> std::io::Result<Vec<ReportStudentResult>> {
     let mut results = Vec::new();
     for student in students {
-        let folder = destination.join(safe_name(&student.name));
+        let folder = destination.join(&student.folder);
         fs::create_dir_all(&folder)?;
 
         let mut copied = 0;
@@ -120,9 +127,10 @@ pub fn copy_reports(
         }
 
         results.push(ReportStudentResult {
-            name: student.name.clone(),
+            name: student.name,
             copied,
             missing,
+            warnings: student.warnings,
         });
     }
     Ok(results)
@@ -276,6 +284,44 @@ mod tests {
         let csv = coverage_csv(&rows);
         assert!(csv.contains("\"Hopper, Grace\",1,Yes\n"));
         assert!(csv.contains("\"Ada \"\"The Countess\"\"\",2,Yes\n"));
+    }
+
+    #[test]
+    fn report_results_carry_their_own_warnings() {
+        let root = scratch_dir("report-warnings");
+        let destination = root.join("out");
+        fs::create_dir_all(&destination).unwrap();
+
+        let source = root.join("photo.jpg");
+        fs::write(&source, "x").unwrap();
+
+        let students = vec![
+            ReportStudentFiles {
+                name: "Ada".to_string(),
+                folder: "Ada".to_string(),
+                files: vec![(source.clone(), "Ada Poems 1.jpg".to_string())],
+                warnings: vec!["1 photo in “Poems”".to_string()],
+            },
+            ReportStudentFiles {
+                name: "Grace".to_string(),
+                folder: "Grace".to_string(),
+                files: vec![],
+                warnings: vec!["4 photos in “Inquiry”".to_string()],
+            },
+        ];
+
+        let results = copy_reports(&destination, students).unwrap();
+
+        assert_eq!(results[0].name, "Ada");
+        assert_eq!(results[0].warnings, vec!["1 photo in “Poems”".to_string()]);
+        assert!(destination.join("Ada").join("Ada Poems 1.jpg").is_file());
+        assert_eq!(results[1].name, "Grace");
+        assert_eq!(
+            results[1].warnings,
+            vec!["4 photos in “Inquiry”".to_string()]
+        );
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
