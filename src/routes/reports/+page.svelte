@@ -101,6 +101,42 @@
       ? Math.round((overview.stats.completed / overview.stats.total) * 100)
       : 0,
   );
+
+  // One entry per activity, counting children rather than photos, so three of
+  // Abby's pictures still add a single child to Mirror Face Introduction.
+  let chosenActivities = $derived.by(() => {
+    const byActivity = new Map<
+      number,
+      { activityId: number; name: string; categoryName: string; names: string[] }
+    >();
+    for (const student of overview?.students ?? []) {
+      for (const activity of student.activities) {
+        const entry = byActivity.get(activity.activityId) ?? {
+          activityId: activity.activityId,
+          name: activity.name,
+          categoryName: activity.categoryName,
+          names: [],
+        };
+        entry.names.push(student.name);
+        byActivity.set(activity.activityId, entry);
+      }
+    }
+    return [...byActivity.values()]
+      .map((entry) => ({
+        ...entry,
+        names: entry.names.sort((a, b) => a.localeCompare(b)),
+      }))
+      .sort(
+        (a, b) => b.names.length - a.names.length || a.name.localeCompare(b.name),
+      );
+  });
+
+  function summariseNames(names: string[]) {
+    const extra = names.length - 2;
+    return extra > 0
+      ? `${names.slice(0, 2).join(", ")} +${extra} more`
+      : names.join(", ");
+  }
 </script>
 
 <div class="page-head">
@@ -135,6 +171,24 @@
 {:else if loading}
   <p class="muted">Loading…</p>
 {:else if overview}
+  {#if chosenActivities.length > 0}
+    <section class="card tracker">
+      <h2>Chosen activities</h2>
+      <ul class="tracker-list">
+        {#each chosenActivities as entry (entry.activityId)}
+          <li class="tracker-row" title={entry.names.join(", ")}>
+            <span class="tracker-title">
+              <span class="category">{entry.categoryName}</span>
+              <span class="tracker-name">{entry.name}</span>
+            </span>
+            <span class="tracker-count">{entry.names.length}</span>
+            <span class="tracker-kids">{summariseNames(entry.names)}</span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
+
   <div class="card stats">
     <div class="progress" aria-hidden="true">
       <span style={`width:${percent}%`}></span>
@@ -283,6 +337,76 @@
 {/if}
 
 <style>
+  .tracker {
+    padding: 1rem 1.1rem 1.05rem;
+    margin-bottom: 1.1rem;
+  }
+
+  .tracker-list {
+    list-style: none;
+    margin: 0.7rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .tracker-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+
+  .tracker-title {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .category {
+    flex: none;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    padding: 0.12rem 0.45rem;
+    border-radius: 999px;
+  }
+
+  .tracker-name {
+    font-weight: 600;
+    font-size: 0.88rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tracker-count {
+    flex: none;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 0.12rem 0.5rem;
+  }
+
+  .tracker-kids {
+    flex: 1;
+    min-width: 0;
+    text-align: right;
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .stats {
     padding: 1rem 1.1rem 1.05rem;
     margin-bottom: 1.1rem;

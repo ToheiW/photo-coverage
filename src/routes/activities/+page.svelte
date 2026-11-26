@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, assetUrl, errorMessage, type ActivitySummary } from "$lib/api";
+  import { api, mediaUrl, errorMessage, type ActivitySummary } from "$lib/api";
   import { formatDate, missingCount } from "$lib/utils";
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import ActivityForm from "$lib/components/ActivityForm.svelte";
@@ -112,7 +112,7 @@
         <div class="cover">
           {#if activity.picturePath}
             <img
-              src={assetUrl(activity.picturePath)}
+              src={mediaUrl(activity.picturePath)}
               alt=""
               onerror={(event) =>
                 ((event.currentTarget as HTMLImageElement).style.display = "none")}

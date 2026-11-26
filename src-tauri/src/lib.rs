@@ -1,9 +1,12 @@
 mod backup;
 mod commands;
+mod coverage;
 mod db;
 mod export;
 mod faces;
 mod models;
+mod preview;
+mod reports;
 
 use std::sync::Mutex;
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
@@ -87,6 +90,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("preview", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(preview::serve(&app, &request));
+            });
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
@@ -147,60 +156,60 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::list_students,
-            commands::create_student,
-            commands::update_student,
-            commands::get_student_detail,
-            commands::list_activities,
-            commands::get_activity,
-            commands::create_activity,
-            commands::update_activity,
-            commands::delete_activity,
-            commands::set_roster,
-            commands::set_photo_count,
-            commands::add_photos,
-            commands::remove_photo,
-            commands::set_photo_tags,
-            commands::apply_tag_counts,
-            commands::export_photos,
-            commands::export_coverage_csv,
-            commands::copy_photo_to_clipboard,
-            commands::list_backups,
-            commands::backup_now,
-            commands::restore_backup,
-            commands::get_last_activity_id,
-            commands::set_last_activity_id,
-            commands::list_semesters,
-            commands::create_semester,
-            commands::update_semester,
-            commands::delete_semester,
-            commands::get_selected_semester,
-            commands::set_selected_semester,
-            commands::get_orphan_activity_count,
-            commands::assign_orphan_activities,
-            commands::list_categories,
-            commands::get_report_overview,
-            commands::list_report_photos,
-            commands::select_report_photo,
-            commands::unselect_report_photo,
-            commands::set_report_done,
-            commands::list_report_notices,
-            commands::dismiss_report_notices,
-            commands::export_reports,
-            commands::get_face_activity,
-            commands::start_face_analysis,
-            commands::pause_face_analysis,
-            commands::cancel_face_analysis,
-            commands::retry_unreadable_faces,
-            commands::accept_face,
-            commands::reject_face,
-            commands::dismiss_face,
-            commands::undo_face_tags,
-            commands::get_face_profile,
-            commands::set_face_consent,
-            commands::add_enrolment_photo,
-            commands::remove_face_reference,
-            commands::forget_face_data,
+            commands::students::list_students,
+            commands::students::create_student,
+            commands::students::update_student,
+            commands::students::get_student_detail,
+            commands::activities::list_activities,
+            commands::activities::get_activity,
+            commands::activities::create_activity,
+            commands::activities::update_activity,
+            commands::activities::delete_activity,
+            commands::activities::set_roster,
+            commands::activities::set_photo_count,
+            commands::photos::add_photos,
+            commands::photos::remove_photo,
+            commands::photos::set_photo_tags,
+            commands::photos::apply_tag_counts,
+            commands::photos::export_photos,
+            commands::photos::export_coverage_csv,
+            commands::photos::copy_photo_to_clipboard,
+            commands::faces::get_face_activity,
+            commands::faces::start_face_analysis,
+            commands::faces::pause_face_analysis,
+            commands::faces::cancel_face_analysis,
+            commands::faces::retry_unreadable_faces,
+            commands::faces::accept_face,
+            commands::faces::reject_face,
+            commands::faces::dismiss_face,
+            commands::faces::undo_face_tags,
+            commands::faces::get_face_profile,
+            commands::faces::set_face_consent,
+            commands::faces::add_enrolment_photo,
+            commands::faces::remove_face_reference,
+            commands::faces::forget_face_data,
+            commands::semesters::list_semesters,
+            commands::semesters::create_semester,
+            commands::semesters::update_semester,
+            commands::semesters::delete_semester,
+            commands::semesters::get_selected_semester,
+            commands::semesters::set_selected_semester,
+            commands::semesters::get_orphan_activity_count,
+            commands::semesters::assign_orphan_activities,
+            commands::semesters::list_categories,
+            commands::reports::get_report_overview,
+            commands::reports::list_report_photos,
+            commands::reports::select_report_photo,
+            commands::reports::unselect_report_photo,
+            commands::reports::set_report_done,
+            commands::reports::list_report_notices,
+            commands::reports::dismiss_report_notices,
+            commands::reports::export_reports,
+            commands::backups::list_backups,
+            commands::backups::backup_now,
+            commands::backups::restore_backup,
+            commands::settings::get_last_activity_id,
+            commands::settings::set_last_activity_id,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

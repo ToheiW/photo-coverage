@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
     api,
-    assetUrl,
+    mediaUrl,
     errorMessage,
     type ReportActivityPhotos,
     type ReportPhoto,
@@ -147,7 +147,7 @@
       <span class="chevron" class:open={expanded} aria-hidden="true">▸</span>
       <span class="avatar">
         {#if student.picturePath}
-          <img src={assetUrl(student.picturePath)} alt="" />
+          <img src={mediaUrl(student.picturePath)} alt="" />
         {:else}
           {student.name.slice(0, 1)}
         {/if}
@@ -226,7 +226,7 @@
                   onclick={() => pick(activity, photo)}
                 >
                   {#if photo.exists}
-                    <img src={assetUrl(photo.path)} alt={photo.fileName} />
+                    <img src={mediaUrl(photo.path)} alt={photo.fileName} />
                   {:else}
                     <span class="missing" aria-hidden="true">⛌</span>
                   {/if}

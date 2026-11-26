@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { assetUrl } from "$lib/api";
+  import { mediaUrl } from "$lib/api";
   import { onFileDrop } from "$lib/dragDrop";
 
   let {
@@ -33,7 +33,7 @@
 <div class="picker" class:dragging>
   {#if picturePath && !broken}
     <img
-      src={assetUrl(picturePath)}
+      src={mediaUrl(picturePath)}
       alt=""
       onerror={() => (failedPath = picturePath)}
     />

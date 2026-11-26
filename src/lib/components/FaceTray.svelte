@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, assetUrl, errorMessage, type FaceActivity, type Photo } from "$lib/api";
+  import { api, mediaUrl, errorMessage, type FaceActivity, type Photo } from "$lib/api";
 
   let {
     activityId,
@@ -157,7 +157,7 @@
       <div class="frame-wrap">
         {#if photo.exists}
           <div class="frame">
-            <img src={assetUrl(photo.path)} alt={photo.fileName} />
+            <img src={mediaUrl(photo.path)} alt={photo.fileName} />
             <span
               class="box"
               style={`left:${current.box.x * 100}%;top:${current.box.y * 100}%;width:${current.box.w * 100}%;height:${current.box.h * 100}%`}

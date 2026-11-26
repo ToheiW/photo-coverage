@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { assetUrl } from "$lib/api";
+  import { mediaUrl } from "$lib/api";
   import { initials } from "$lib/utils";
 
   let {
@@ -17,7 +17,7 @@
 <span class="avatar" style={`width:${size}px;height:${size}px`}>
   {#if picturePath && !broken}
     <img
-      src={assetUrl(picturePath)}
+      src={mediaUrl(picturePath)}
       alt={name}
       onerror={() => (failedPath = picturePath)}
     />

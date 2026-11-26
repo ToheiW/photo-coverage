@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 
 export interface Student {
   id: number;
@@ -369,8 +369,10 @@ export const api = {
     invoke<void>("restore_backup", { fileName }),
 };
 
-export function assetUrl(path: string): string {
-  return convertFileSrc(path);
+/// Photos are served by the app itself so HEIC can be converted on the way to
+/// the webview; see src-tauri/src/preview.rs.
+export function mediaUrl(path: string): string {
+  return `preview://localhost/?p=${encodeURIComponent(path)}`;
 }
 
 export function errorMessage(error: unknown): string {

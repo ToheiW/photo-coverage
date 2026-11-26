@@ -4,7 +4,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     api,
-    assetUrl,
+    mediaUrl,
     errorMessage,
     type FaceProfile,
     type Photo,
@@ -237,7 +237,12 @@
             {#each detail.face.references as reference (reference.faceId)}
               <li class="ref" title={reference.fileName ?? ""}>
                 {#if reference.path}
-                  <img src={assetUrl(reference.path)} alt="" />
+                  <img
+                    src={mediaUrl(reference.path)}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                  />
                 {:else}
                   <span class="ref-missing">?</span>
                 {/if}

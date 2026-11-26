@@ -635,235 +635,10 @@ pub fn assign_orphan_activities(conn: &Connection, name: &str) -> Result<i64> {
     Ok(semester_id)
 }
 
-// ------------------------------------------------------------- report rules
+// ---------------------------------------------------------------- activities
 
-/// Sentinel returned when a fourth photo needs the teacher's confirmation.
-pub const OVER_LIMIT: &str = "MORE_THAN_THREE";
-
-pub fn add_report_notice(conn: &Connection, message: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO report_notices (message) VALUES (?1)",
-        params![message],
-    )?;
-    Ok(())
-}
-
-pub fn clear_report_done(
-    conn: &Connection,
-    student_id: i64,
-    semester_id: i64,
-) -> Result<()> {
-    conn.execute(
-        "DELETE FROM report_done WHERE student_id = ?1 AND semester_id = ?2",
-        params![student_id, semester_id],
-    )?;
-    Ok(())
-}
-
-/// Problems that would stop this student's report from following the rules.
-fn report_issues(
-    conn: &Connection,
-    student_id: i64,
-    semester_id: i64,
-) -> Result<Vec<String>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT a.id, a.category_id, c.name
-             FROM report_selections rs
-             JOIN photos p ON p.id = rs.photo_id
-             JOIN activities a ON a.id = p.activity_id
-             LEFT JOIN categories c ON c.id = a.category_id
-             WHERE rs.student_id = ?1 AND a.semester_id = ?2
-             GROUP BY a.id
-             ORDER BY a.date DESC, a.id DESC",
-        )
-        .map_err(|error| error.to_string())?;
-    let rows = stmt
-        .query_map(params![student_id, semester_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Option<i64>>(1)?,
-                row.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
-
-    let mut issues = Vec::new();
-    if rows.len() > 2 {
-        issues.push(format!("{} activities", rows.len()));
-    }
-
-    let mut missing_category = false;
-    let mut by_category: std::collections::HashMap<i64, (String, usize)> =
-        std::collections::HashMap::new();
-    for (_, category_id, category_name) in &rows {
-        match (category_id, category_name) {
-            (Some(id), Some(name)) => {
-                let entry = by_category.entry(*id).or_insert((name.clone(), 0));
-                entry.1 += 1;
-            }
-            _ => missing_category = true,
-        }
-    }
-    if missing_category {
-        issues.push("an activity without a category".to_string());
-    }
-    for (_, (name, count)) in by_category {
-        if count > 1 {
-            issues.push(format!("two {name} activities"));
-        }
-    }
-
-    Ok(issues)
-}
-
-/// Adds one photo to a student's report after checking the report rules.
-pub fn select_report_photo(
-    conn: &Connection,
-    student_id: i64,
-    photo_id: i64,
-    allow_over_limit: bool,
-) -> Result<(), String> {
-    let student_exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM students WHERE id = ?1)",
-            params![student_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if !student_exists {
-        return Err("That student no longer exists.".to_string());
-    }
-
-    let photo: Option<(i64, Option<i64>, Option<i64>)> = conn
-        .query_row(
-            "SELECT p.activity_id, a.semester_id, a.category_id
-             FROM photos p JOIN activities a ON a.id = p.activity_id
-             WHERE p.id = ?1",
-            params![photo_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-    let Some((activity_id, semester_id, category_id)) = photo else {
-        return Err("That photo is no longer in the pile.".to_string());
-    };
-    let Some(semester_id) = semester_id else {
-        return Err("That activity has no semester yet.".to_string());
-    };
-    let Some(category_id) = category_id else {
-        return Err("That activity has no report category.".to_string());
-    };
-
-    let already: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM report_selections
-                           WHERE student_id = ?1 AND photo_id = ?2)",
-            params![student_id, photo_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if already {
-        return Ok(());
-    }
-
-    let mut stmt = conn
-        .prepare(
-            "SELECT a.id, a.name, a.category_id, COUNT(*)
-             FROM report_selections rs
-             JOIN photos p ON p.id = rs.photo_id
-             JOIN activities a ON a.id = p.activity_id
-             WHERE rs.student_id = ?1 AND a.semester_id = ?2
-             GROUP BY a.id
-             ORDER BY a.date DESC, a.id DESC",
-        )
-        .map_err(|error| error.to_string())?;
-    let picks = stmt
-        .query_map(params![student_id, semester_id], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
-
-    if picks.len() >= 2 && !picks.iter().any(|pick| pick.0 == activity_id) {
-        return Err(format!(
-            "Reports take two activities. Remove “{}” or “{}” first.",
-            picks[0].1, picks[1].1
-        ));
-    }
-
-    if let Some(other) = picks
-        .iter()
-        .find(|pick| pick.2 == category_id && pick.0 != activity_id)
-    {
-        let category: String = conn
-            .query_row(
-                "SELECT name FROM categories WHERE id = ?1",
-                params![category_id],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        return Err(format!(
-            "You already have {category}, “{}”. Reports need two different categories.",
-            other.1
-        ));
-    }
-
-    let on_this_activity = picks
-        .iter()
-        .find(|pick| pick.0 == activity_id)
-        .map(|pick| pick.3)
-        .unwrap_or(0);
-    if on_this_activity >= 3 && !allow_over_limit {
-        return Err(OVER_LIMIT.to_string());
-    }
-
-    conn.execute(
-        "INSERT OR IGNORE INTO report_selections (student_id, photo_id) VALUES (?1, ?2)",
-        params![student_id, photo_id],
-    )
-    .map_err(|error| error.to_string())?;
-    clear_report_done(conn, student_id, semester_id).map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-pub fn unselect_report_photo(
-    conn: &Connection,
-    student_id: i64,
-    photo_id: i64,
-) -> Result<(), String> {
-    let semester: Option<Option<i64>> = conn
-        .query_row(
-            "SELECT a.semester_id FROM photos p JOIN activities a ON a.id = p.activity_id
-             WHERE p.id = ?1",
-            params![photo_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-
-    conn.execute(
-        "DELETE FROM report_selections WHERE student_id = ?1 AND photo_id = ?2",
-        params![student_id, photo_id],
-    )
-    .map_err(|error| error.to_string())?;
-
-    if let Some(Some(semester_id)) = semester {
-        clear_report_done(conn, student_id, semester_id).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
-/// Updates an activity after checking that no student's report breaks the rules
-/// with the new semester or category. Selections follow the activity.
+/// Updates an activity, refusing an edit that would leave an affected
+/// student's report breaking the rules. Selections follow the activity.
 pub fn update_activity(
     conn: &Connection,
     id: i64,
@@ -886,23 +661,6 @@ pub fn update_activity(
         return Err("That activity no longer exists.".to_string());
     };
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT DISTINCT rs.student_id, s.name
-             FROM report_selections rs
-             JOIN photos p ON p.id = rs.photo_id
-             JOIN students s ON s.id = rs.student_id
-             WHERE p.activity_id = ?1",
-        )
-        .map_err(|error| error.to_string())?;
-    let affected = stmt
-        .query_map(params![id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
-
     let tx = conn.unchecked_transaction().map_err(|error| error.to_string())?;
     let changed = tx
         .execute(
@@ -917,25 +675,7 @@ pub fn update_activity(
         return Err("That activity no longer exists.".to_string());
     }
 
-    if old_semester != Some(semester_id) || old_category != category_id {
-        for (student_id, _) in &affected {
-            tx.execute(
-                "DELETE FROM report_done WHERE student_id = ?1 AND semester_id IN (?2, ?3)",
-                params![student_id, old_semester, semester_id],
-            )
-            .map_err(|error| error.to_string())?;
-        }
-
-        for (student_id, student_name) in &affected {
-            let issues = report_issues(&tx, *student_id, semester_id)?;
-            if !issues.is_empty() {
-                return Err(format!(
-                    "{student_name} would end up with {}. Fix their report first.",
-                    issues.join(" and ")
-                ));
-            }
-        }
-    }
+    crate::reports::guard_activity_change(&tx, id, old_semester, old_category, semester_id)?;
 
     tx.commit().map_err(|error| error.to_string())
 }
@@ -943,6 +683,7 @@ pub fn update_activity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reports;
 
     fn memory_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -1231,9 +972,11 @@ mod tests {
         let inquiry_photo = add_photo(&conn, inquiry, "/tmp/b.jpg");
         let painting_photo = add_photo(&conn, painting, "/tmp/c.jpg");
 
-        select_report_photo(&conn, student, poems_photo, false).unwrap();
-        select_report_photo(&conn, student, inquiry_photo, false).unwrap();
-        let error = select_report_photo(&conn, student, painting_photo, false).unwrap_err();
+        reports::select(&conn, student, poems_photo, false).unwrap();
+        reports::select(&conn, student, inquiry_photo, false).unwrap();
+        let error = reports::select(&conn, student, painting_photo, false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("two activities"), "{error}");
     }
 
@@ -1249,8 +992,10 @@ mod tests {
         let poems_photo = add_photo(&conn, poems, "/tmp/a.jpg");
         let reading_photo = add_photo(&conn, reading, "/tmp/b.jpg");
 
-        select_report_photo(&conn, student, poems_photo, false).unwrap();
-        let error = select_report_photo(&conn, student, reading_photo, false).unwrap_err();
+        reports::select(&conn, student, poems_photo, false).unwrap();
+        let error = reports::select(&conn, student, reading_photo, false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("different categories"), "{error}");
     }
 
@@ -1266,13 +1011,15 @@ mod tests {
             .collect();
 
         for photo in &photos[..3] {
-            select_report_photo(&conn, student, *photo, false).unwrap();
+            reports::select(&conn, student, *photo, false).unwrap();
         }
         assert_eq!(
-            select_report_photo(&conn, student, photos[3], false).unwrap_err(),
-            OVER_LIMIT
+            reports::select(&conn, student, photos[3], false)
+                .unwrap_err()
+                .to_string(),
+            reports::OVER_LIMIT
         );
-        select_report_photo(&conn, student, photos[3], true).unwrap();
+        reports::select(&conn, student, photos[3], true).unwrap();
 
         let selected: i64 = conn
             .query_row("SELECT COUNT(*) FROM report_selections", [], |row| row.get(0))
@@ -1288,7 +1035,9 @@ mod tests {
         let activity = activity_in(&conn, "Seasonal", semester_id, None);
         let photo = add_photo(&conn, activity, "/tmp/a.jpg");
 
-        let error = select_report_photo(&conn, student, photo, false).unwrap_err();
+        let error = reports::select(&conn, student, photo, false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("no report category"), "{error}");
     }
 
@@ -1307,7 +1056,7 @@ mod tests {
         )
         .unwrap();
 
-        select_report_photo(&conn, student, photo, false).unwrap();
+        reports::select(&conn, student, photo, false).unwrap();
         let done: i64 = conn
             .query_row("SELECT COUNT(*) FROM report_done", [], |row| row.get(0))
             .unwrap();
@@ -1318,7 +1067,7 @@ mod tests {
             params![student, semester_id],
         )
         .unwrap();
-        unselect_report_photo(&conn, student, photo).unwrap();
+        reports::unselect(&conn, student, photo).unwrap();
         let selections: i64 = conn
             .query_row("SELECT COUNT(*) FROM report_selections", [], |row| row.get(0))
             .unwrap();
@@ -1337,7 +1086,7 @@ mod tests {
         let english = category(&conn, "English");
         let activity = activity_in(&conn, "Poems", semester_id, Some(english));
         let photo = add_photo(&conn, activity, "/tmp/a.jpg");
-        select_report_photo(&conn, student, photo, false).unwrap();
+        reports::select(&conn, student, photo, false).unwrap();
 
         conn.execute("DELETE FROM photos WHERE id = ?1", params![photo])
             .unwrap();
@@ -1360,8 +1109,8 @@ mod tests {
         let inquiry = activity_in(&conn, "Inquiry", semester_id, Some(ib));
         let poems_photo = add_photo(&conn, poems, "/tmp/a.jpg");
         let inquiry_photo = add_photo(&conn, inquiry, "/tmp/b.jpg");
-        select_report_photo(&conn, student, poems_photo, false).unwrap();
-        select_report_photo(&conn, student, inquiry_photo, false).unwrap();
+        reports::select(&conn, student, poems_photo, false).unwrap();
+        reports::select(&conn, student, inquiry_photo, false).unwrap();
 
         let error = update_activity(
             &conn,

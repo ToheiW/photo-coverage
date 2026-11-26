@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { assetUrl, type Photo } from "$lib/api";
+  import { mediaUrl, type Photo } from "$lib/api";
 
   let {
     photo,
@@ -21,8 +21,10 @@
   <button class="thumb" type="button" {onclick} title={photo.path}>
     <img
       class:loaded
-      src={assetUrl(photo.path)}
+      src={mediaUrl(photo.path)}
       alt={photo.fileName}
+      loading="lazy"
+      decoding="async"
       onload={() => (loaded = true)}
       onerror={() => (failedPath = photo.path)}
     />

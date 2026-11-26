@@ -3,7 +3,8 @@ pub mod geometry;
 
 use crate::db;
 use crate::models::{
-    FaceActivity, FaceBox, FaceCandidate, FaceJob, FaceQueueItem, FaceSuggestion,
+    FaceActivity, FaceBox, FaceCandidate, FaceJob, FaceProfile, FaceQueueItem, FaceReferenceItem,
+    FaceSuggestion,
 };
 use engine::{AnalysedPhoto, Engine};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -227,8 +228,216 @@ pub fn enrolment_face(photo: &engine::AnalysedPhoto) -> Option<&engine::Detected
         .max_by(|left, right| (left.w * left.h).total_cmp(&(right.w * right.h)))
 }
 
+pub fn profile(conn: &Connection, student_id: i64) -> Result<FaceProfile, String> {
+    let consent: bool = conn
+        .query_row(
+            "SELECT face_consent FROM students WHERE id = ?1",
+            params![student_id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or("That student no longer exists.")?;
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT fr.face_id, f.photo_id, f.source_path,
+                    f.box_x, f.box_y, f.box_w, f.box_h, p.path
+             FROM face_references fr
+             JOIN faces f ON f.id = fr.face_id
+             LEFT JOIN photos p ON p.id = f.photo_id
+             WHERE fr.student_id = ?1
+             ORDER BY fr.added_at ASC, fr.rowid ASC",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = stmt
+        .query_map(params![student_id], |row| {
+            let photo_path: Option<String> = row.get(7)?;
+            let source_path: Option<String> = row.get(2)?;
+            let path = photo_path.clone().or(source_path);
+            let file_name = path.as_deref().and_then(|value| {
+                Path::new(value)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            });
+            Ok(FaceReferenceItem {
+                face_id: row.get(0)?,
+                photo_id: row.get(1)?,
+                path,
+                file_name,
+                enrolment: photo_path.is_none(),
+                box_: FaceBox {
+                    x: row.get(3)?,
+                    y: row.get(4)?,
+                    w: row.get(5)?,
+                    h: row.get(6)?,
+                },
+            })
+        })
+        .map_err(|error| error.to_string())?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
+
+    Ok(FaceProfile {
+        consent,
+        reference_count: rows.len() as i64,
+        references: rows,
+        floor: FLOOR,
+    })
+}
+
+/// Enabling resets every analysis pass so the new gallery is searched again;
+/// disabling forgets the biometrics but keeps every tag and count the teacher
+/// typed.
+pub fn set_consent(
+    conn: &Connection,
+    student_id: i64,
+    enabled: bool,
+) -> Result<FaceProfile, String> {
+    let current: bool = conn
+        .query_row(
+            "SELECT face_consent FROM students WHERE id = ?1",
+            params![student_id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or("That student no longer exists.")?;
+    db::set_face_consent(conn, student_id, enabled).map_err(|error| error.to_string())?;
+    if enabled && !current {
+        db::reset_all_analysis(conn).map_err(|error| error.to_string())?;
+    }
+    if !enabled && current {
+        db::forget_face_data(conn, student_id).map_err(|error| error.to_string())?;
+    }
+    profile(conn, student_id)
+}
+
+/// The whole enrolment workflow, on a worker connection so inference never
+/// holds the shared database lock.
+pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<FaceProfile, String> {
+    let runtime = app.state::<FaceRuntime>();
+    let conn = open_worker_db(&runtime.db_path)?;
+
+    let consent: bool = conn
+        .query_row(
+            "SELECT face_consent FROM students WHERE id = ?1",
+            params![student_id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or("That student no longer exists.")?;
+    if !consent {
+        return Err("Turn on face matching for this child first.".to_string());
+    }
+    if !Path::new(path).is_file() {
+        return Err("That picture is no longer there.".to_string());
+    }
+
+    let photo = analyse_for_enrolment(app, Path::new(path))?;
+    if photo.width == 0 || photo.height == 0 {
+        return Err("That picture has no pixels.".to_string());
+    }
+    let Some(face) = enrolment_face(&photo) else {
+        return Err(
+            "No clear, straight-on face was found in that picture. Try another one.".to_string(),
+        );
+    };
+    let x = (face.x / photo.width as f32).clamp(0.0, 1.0);
+    let y = (face.y / photo.height as f32).clamp(0.0, 1.0);
+    let w = (face.w / photo.width as f32).clamp(0.0, 1.0 - x);
+    let h = (face.h / photo.height as f32).clamp(0.0, 1.0 - y);
+
+    store(
+        &conn,
+        student_id,
+        (x, y, w, h),
+        face.score,
+        &face.embedding,
+        path,
+    )?;
+    profile(&conn, student_id)
+}
+
+fn store(
+    conn: &Connection,
+    student_id: i64,
+    box_: (f32, f32, f32, f32),
+    score: f32,
+    embedding: &[f32],
+    source_path: &str,
+) -> Result<(), String> {
+    let (x, y, w, h) = box_;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    tx.execute(
+        "INSERT INTO faces (photo_id, student_id, box_x, box_y, box_w, box_h, score,
+         embedding, source_path, model)
+         VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            student_id,
+            x,
+            y,
+            w,
+            h,
+            score,
+            db::embedding_bytes(embedding),
+            source_path,
+            MODEL_ID
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    let face_id = tx.last_insert_rowid();
+    db::add_face_reference(&tx, student_id, face_id).map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+
+    // A photo analysed before this child had any reference could only keep its
+    // tags, not the face itself. Mark the library for another pass so opening
+    // an activity suggests matches from the new reference too. Adding the same
+    // face again is ignored above, so only a real new reference triggers this.
+    let added: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM face_references
+             WHERE student_id = ?1 AND face_id = ?2)",
+            params![student_id, face_id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
+        .map_err(|error| error.to_string())?;
+    if added {
+        db::reset_all_analysis(conn).map_err(|error| error.to_string())?;
+    } else {
+        // The gallery already knows this face, so the row we just inserted
+        // would only be dead weight.
+        conn.execute(
+            "DELETE FROM faces WHERE id = ?1 AND photo_id IS NULL",
+            params![face_id],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn load_job(conn: &Connection, activity_id: i64) -> Result<FaceJob, String> {
     let row = db::face_job(conn, activity_id).map_err(|error| error.to_string())?;
+    // Photos can be dropped into an activity after a job has finished. Count
+    // what is there now, so "done" only means the cursor really covers them
+    // and a job that finished before any photos existed starts again.
+    let total: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1",
+            params![activity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let analysed: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND id <= ?2",
+            params![activity_id, row.cursor_photo_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
     let unreadable: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM photos WHERE activity_id = ?1 AND face_state = 'unreadable'",
@@ -247,8 +456,8 @@ pub fn load_job(conn: &Connection, activity_id: i64) -> Result<FaceJob, String> 
         .map_err(|error| error.to_string())?;
     Ok(FaceJob {
         status: row.status,
-        analysed: row.analysed,
-        total: row.total,
+        analysed,
+        total,
         unreadable,
         message: row.message,
         consented_children: consented,
@@ -1010,5 +1219,234 @@ mod tests {
         let faces = activity_faces(&conn, activity).unwrap();
         assert!(faces.suggestions.is_empty());
         assert!(faces.queue.is_empty());
+    }
+
+    #[test]
+    fn a_job_that_finished_before_photos_arrived_reports_them_now() {
+        use rusqlite::params;
+
+        let conn = memory();
+        conn.execute(
+            "INSERT INTO activities (name, date) VALUES ('Craft', '2026-11-26')",
+            [],
+        )
+        .unwrap();
+        let activity = conn.last_insert_rowid();
+        // The page was opened while the activity was still empty, so the job
+        // finished without seeing anything.
+        db::set_face_job_status(&conn, activity, "done", None).unwrap();
+        for path in ["/tmp/a.heic", "/tmp/b.heic"] {
+            conn.execute(
+                "INSERT INTO photos (activity_id, path) VALUES (?1, ?2)",
+                params![activity, path],
+            )
+            .unwrap();
+        }
+
+        let job = load_job(&conn, activity).unwrap();
+        assert_eq!(job.status, "done");
+        assert_eq!(job.total, 2);
+        assert_eq!(job.analysed, 0);
+    }
+
+    fn mark_analysed(conn: &Connection, photo: i64, activity: i64) {
+        conn.execute(
+            "UPDATE photos SET face_state = 'done', analysed_model = ?2 WHERE id = ?1",
+            params![photo, MODEL_ID],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE face_jobs SET status = 'running', cursor_photo_id = ?2, analysed = 1
+             WHERE activity_id = ?1",
+            params![activity, photo],
+        )
+        .unwrap();
+    }
+
+    fn analysis_mark(conn: &Connection, photo: i64) -> Option<String> {
+        conn.query_row(
+            "SELECT analysed_model FROM photos WHERE id = ?1",
+            params![photo],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    fn job_row(conn: &Connection, activity: i64) -> (String, i64) {
+        conn.query_row(
+            "SELECT status, cursor_photo_id FROM face_jobs WHERE activity_id = ?1",
+            params![activity],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn enabling_from_off_resets_analysis_but_enabling_again_does_not() {
+        let conn = memory();
+        let (activity, photo, ada, _grace) = setup(&conn);
+        conn.execute(
+            "UPDATE students SET face_consent = 0 WHERE id = ?1",
+            params![ada],
+        )
+        .unwrap();
+        db::ensure_face_job(&conn, activity).unwrap();
+        mark_analysed(&conn, photo, activity);
+
+        let profile = set_consent(&conn, ada, true).unwrap();
+        assert!(profile.consent);
+        assert_eq!(analysis_mark(&conn, photo), None);
+        assert_eq!(job_row(&conn, activity), ("idle".to_string(), 0));
+
+        mark_analysed(&conn, photo, activity);
+        set_consent(&conn, ada, true).unwrap();
+        assert_eq!(analysis_mark(&conn, photo), Some(MODEL_ID.to_string()));
+        assert_eq!(job_row(&conn, activity), ("running".to_string(), photo));
+    }
+
+    #[test]
+    fn disabling_forgets_biometrics_but_keeps_tags_and_counts() {
+        let conn = memory();
+        let (activity, photo, ada, _grace) = setup(&conn);
+
+        reference(&conn, ada, &[1.0, 0.0]);
+        let face = query_face(&conn, photo, &[1.0, 0.0]);
+        conn.execute(
+            "UPDATE faces SET matched_student_id = ?2 WHERE id = ?1",
+            params![face, ada],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO photo_tags (photo_id, student_id, face_id, source)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![photo, ada, face, FACE_CHIP],
+        )
+        .unwrap();
+        db::set_photo_count(&conn, activity, ada, 2).unwrap();
+
+        let profile = set_consent(&conn, ada, false).unwrap();
+        assert!(!profile.consent);
+        assert_eq!(profile.reference_count, 0);
+
+        let (face_id, source): (Option<i64>, String) = conn
+            .query_row(
+                "SELECT face_id, source FROM photo_tags
+                 WHERE photo_id = ?1 AND student_id = ?2",
+                params![photo, ada],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(face_id, None);
+        assert_eq!(source, WAS_FACE);
+
+        let faces: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM faces
+                 WHERE student_id = ?1 OR matched_student_id = ?1",
+                params![ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(faces, 0);
+
+        let count: i64 = conn
+            .query_row(
+                "SELECT photo_count FROM roster WHERE activity_id = ?1 AND student_id = ?2",
+                params![activity, ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn consent_for_a_missing_student_keeps_its_message() {
+        let conn = memory();
+        let error = match set_consent(&conn, 999, true) {
+            Err(error) => error,
+            Ok(_) => panic!("a missing student must be refused"),
+        };
+        assert_eq!(error, "That student no longer exists.");
+    }
+
+    #[test]
+    fn a_new_reference_is_stored_and_resets_analysis() {
+        let conn = memory();
+        let (activity, photo, ada, _grace) = setup(&conn);
+        db::ensure_face_job(&conn, activity).unwrap();
+        mark_analysed(&conn, photo, activity);
+
+        store(
+            &conn,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.9,
+            &[1.0, 0.0],
+            "/tmp/ada.jpg",
+        )
+        .unwrap();
+
+        let (source_path, model): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT source_path, model FROM faces WHERE student_id = ?1",
+                params![ada],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(source_path.as_deref(), Some("/tmp/ada.jpg"));
+        assert_eq!(model.as_deref(), Some(MODEL_ID));
+
+        let references: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                params![ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(references, 1);
+
+        assert_eq!(analysis_mark(&conn, photo), None);
+        assert_eq!(job_row(&conn, activity), ("idle".to_string(), 0));
+    }
+
+    #[test]
+    fn a_near_duplicate_reference_adds_nothing_and_keeps_analysis() {
+        let conn = memory();
+        let (activity, photo, ada, _grace) = setup(&conn);
+        reference(&conn, ada, &[1.0, 0.0]);
+        db::ensure_face_job(&conn, activity).unwrap();
+        mark_analysed(&conn, photo, activity);
+
+        store(
+            &conn,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.9,
+            &[1.0, 0.0],
+            "/tmp/ada.jpg",
+        )
+        .unwrap();
+
+        let references: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM face_references WHERE student_id = ?1",
+                params![ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(references, 1);
+
+        let enrolment_faces: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM faces
+                 WHERE student_id = ?1 AND source_path IS NOT NULL",
+                params![ada],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(enrolment_faces, 0);
+
+        assert_eq!(analysis_mark(&conn, photo), Some(MODEL_ID.to_string()));
+        assert_eq!(job_row(&conn, activity), ("running".to_string(), photo));
     }
 }

@@ -10,7 +10,7 @@
     type RosterEntry,
   } from "$lib/api";
   import { onFileDrop } from "$lib/dragDrop";
-  import { formatDate, isTypingTarget } from "$lib/utils";
+  import { formatDate, isPhotographed, isTypingTarget } from "$lib/utils";
   import Avatar from "./Avatar.svelte";
   import CoverageBadge from "./CoverageBadge.svelte";
   import Modal from "./Modal.svelte";
@@ -78,7 +78,9 @@
       scheduleFacePoll();
       return;
     }
-    if (job.status === "done" && job.total <= job.analysed) return;
+    // Compare with the photos on screen, not the stored totals: a job that
+    // finished before photos were dropped in has to start again.
+    if (job.status === "done" && job.analysed >= detail.photos.length) return;
     try {
       const updated = await api.startFaceAnalysis(activityId);
       if (!detail) return;
@@ -118,7 +120,9 @@
       api.setLastActivityId(id).catch(() => {});
       if (!opened) {
         opened = true;
-        void beginFaceWork();
+        // Give the grid a moment to fetch its previews before the analyser
+        // starts competing for the same CPU and disk.
+        setTimeout(() => void beginFaceWork(), 900);
       }
     } catch (cause) {
       if (id !== activityId) return;
@@ -139,15 +143,17 @@
     void load(id);
   });
 
-  let photographed = $derived(detail?.activity.photographedCount ?? 0);
-  let total = $derived(detail?.activity.rosterCount ?? 0);
+  let photographed = $derived(
+    detail ? detail.roster.filter((row) => isPhotographed(row.photoCount)).length : 0,
+  );
+  let total = $derived(detail?.roster.length ?? 0);
   let missing = $derived(Math.max(0, total - photographed));
   let percent = $derived(total === 0 ? 0 : Math.round((photographed / total) * 100));
 
   let rows = $derived(
     detail
       ? onlyMissing
-        ? detail.roster.filter((row) => row.photoCount === 0)
+        ? detail.roster.filter((row) => !isPhotographed(row.photoCount))
         : detail.roster
       : [],
   );
@@ -157,9 +163,6 @@
     const before = row.photoCount;
     const count = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
     row.photoCount = count;
-    detail.activity.photographedCount = detail.roster.filter(
-      (entry) => entry.photoCount > 0,
-    ).length;
     if (before === 0 && count > 0) markPop(row.studentId);
     try {
       await api.setPhotoCount(activityId, row.studentId, count);
@@ -227,6 +230,7 @@
     try {
       const photos = await api.addPhotos(activityId, paths);
       if (detail) detail.photos = photos;
+      void beginFaceWork();
     } catch (cause) {
       addError = errorMessage(cause);
     }

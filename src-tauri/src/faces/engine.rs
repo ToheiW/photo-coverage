@@ -280,7 +280,7 @@ fn decoded_source(path: &Path, cache_dir: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-fn fingerprint(path: &Path) -> String {
+pub fn fingerprint(path: &Path) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in path.to_string_lossy().bytes() {
         hash ^= u64::from(byte);

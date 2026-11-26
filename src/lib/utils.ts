@@ -4,6 +4,11 @@ export function missingCount(activity: ActivitySummary): number {
   return Math.max(0, activity.rosterCount - activity.photographedCount);
 }
 
+/** Mirrors the coverage predicate: a roster row with a positive count is photographed. */
+export function isPhotographed(photoCount: number): boolean {
+  return photoCount > 0;
+}
+
 export function formatDate(iso: string): string {
   const [year, month, day] = iso.split("-").map(Number);
   if (!year || !month || !day) return iso;
