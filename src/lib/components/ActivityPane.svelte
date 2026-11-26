@@ -2,15 +2,9 @@
   import { onDestroy, onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { goto } from "$app/navigation";
-  import { save } from "@tauri-apps/plugin-dialog";
-  import {
-    api,
-    errorMessage,
-    type ActivityDetail,
-    type RosterEntry,
-  } from "$lib/api";
+  import { ActivityStore } from "$lib/activity.svelte";
   import { onFileDrop } from "$lib/dragDrop";
-  import { formatDate, isPhotographed, isTypingTarget } from "$lib/utils";
+  import { formatDate, isTypingTarget } from "$lib/utils";
   import Avatar from "./Avatar.svelte";
   import CoverageBadge from "./CoverageBadge.svelte";
   import Modal from "./Modal.svelte";
@@ -22,74 +16,24 @@
 
   let { activityId }: { activityId: number } = $props();
 
-  let detail = $state<ActivityDetail | null>(null);
-  let loading = $state(true);
-  let error = $state("");
-  let addError = $state("");
-  let onlyMissing = $state(false);
+  // The route remounts this screen per activity id, so the store only ever
+  // sees the id it was constructed with.
+  // svelte-ignore state_referenced_locally
+  const activity = new ActivityStore(activityId);
+  activity.onCountRose(markPop);
+  void activity.open();
+
   let editOpen = $state(false);
   let rosterOpen = $state(false);
   let deleteOpen = $state(false);
-  let deleting = $state(false);
   let dragging = $state(false);
-  let applyingTags = $state(false);
-  let notice = $state("");
   let photosMode = $state<"tag" | "sort">("tag");
   let popped = $state<number[]>([]);
-  let exporting = $state(false);
-  let exportNotice = $state("");
-  let exportError = $state("");
   let focusPhotoId = $state<number | null>(null);
-  let opened = false;
-  let faceTimer: ReturnType<typeof setTimeout> | null = null;
 
   const popTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  onDestroy(() => {
-    if (faceTimer) clearTimeout(faceTimer);
-  });
-
-  function scheduleFacePoll() {
-    if (faceTimer) clearTimeout(faceTimer);
-    faceTimer = setTimeout(() => void pollFaces(), 800);
-  }
-
-  async function pollFaces() {
-    if (!detail) return;
-    try {
-      const faces = await api.getFaceActivity(activityId);
-      if (!detail) return;
-      detail.faces = faces;
-      if (faces.job.status === "running") {
-        scheduleFacePoll();
-      } else {
-        const refreshed = await api.getActivity(activityId);
-        detail = refreshed;
-      }
-    } catch {
-      // The next reload or visit will pick the job up again.
-    }
-  }
-
-  async function beginFaceWork() {
-    if (!detail || detail.faces.job.consentedChildren === 0) return;
-    const job = detail.faces.job;
-    if (job.status === "running") {
-      scheduleFacePoll();
-      return;
-    }
-    // Compare with the photos on screen, not the stored totals: a job that
-    // finished before photos were dropped in has to start again.
-    if (job.status === "done" && job.analysed >= detail.photos.length) return;
-    try {
-      const updated = await api.startFaceAnalysis(activityId);
-      if (!detail) return;
-      detail.faces.job = updated;
-      if (updated.status === "running") scheduleFacePoll();
-    } catch (cause) {
-      error = errorMessage(cause);
-    }
-  }
+  onDestroy(() => activity.dispose());
 
   function showPhoto(photoId: number) {
     focusPhotoId = photoId;
@@ -111,141 +55,19 @@
     );
   }
 
-  async function load(id: number) {
-    try {
-      const data = await api.getActivity(id);
-      if (id !== activityId) return;
-      detail = data;
-      error = "";
-      api.setLastActivityId(id).catch(() => {});
-      if (!opened) {
-        opened = true;
-        // Give the grid a moment to fetch its previews before the analyser
-        // starts competing for the same CPU and disk.
-        setTimeout(() => void beginFaceWork(), 900);
-      }
-    } catch (cause) {
-      if (id !== activityId) return;
-      detail = null;
-      error = errorMessage(cause);
-    } finally {
-      if (id === activityId) loading = false;
-    }
-  }
-
-  function reload() {
-    void load(activityId);
-  }
-
-  $effect(() => {
-    const id = activityId;
-    loading = true;
-    void load(id);
-  });
-
-  let photographed = $derived(
-    detail ? detail.roster.filter((row) => isPhotographed(row.photoCount)).length : 0,
-  );
-  let total = $derived(detail?.roster.length ?? 0);
-  let missing = $derived(Math.max(0, total - photographed));
-  let percent = $derived(total === 0 ? 0 : Math.round((photographed / total) * 100));
-
-  let rows = $derived(
-    detail
-      ? onlyMissing
-        ? detail.roster.filter((row) => !isPhotographed(row.photoCount))
-        : detail.roster
-      : [],
-  );
-
-  async function setCount(row: RosterEntry, value: number) {
-    if (!detail) return;
-    const before = row.photoCount;
-    const count = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
-    row.photoCount = count;
-    if (before === 0 && count > 0) markPop(row.studentId);
-    try {
-      await api.setPhotoCount(activityId, row.studentId, count);
-    } catch (cause) {
-      error = errorMessage(cause);
-      reload();
-    }
-  }
-
-  async function applyTags() {
-    applyingTags = true;
-    notice = "";
-    error = "";
-    try {
-      const changed = await api.applyTagCounts(activityId);
-      await load(activityId);
-      notice =
-        changed === 0
-          ? "All counts already match or exceed the tagged photos."
-          : `Raised ${changed} ${changed === 1 ? "count" : "counts"} from tagged photos.`;
-    } catch (cause) {
-      error = errorMessage(cause);
-    } finally {
-      applyingTags = false;
-    }
-  }
-
-  async function exportCoverage() {
-    if (!detail) return;
-    exportNotice = "";
-    exportError = "";
-    const stem =
-      detail.activity.name.replace(/[\\/:*?"<>|]/g, "-").trim() || "coverage";
-    const destination = await save({
-      title: "Save coverage as CSV",
-      defaultPath: `${stem} coverage.csv`,
-      filters: [{ name: "CSV", extensions: ["csv"] }],
-    });
-    if (typeof destination !== "string") return;
-
-    exporting = true;
-    try {
-      const rows = await api.exportCoverage(activityId, destination);
-      exportNotice = `Exported coverage for ${rows} ${
-        rows === 1 ? "student" : "students"
-      }.`;
-    } catch (cause) {
-      exportError = errorMessage(cause);
-    } finally {
-      exporting = false;
-    }
-  }
-
   function onkeydown(event: KeyboardEvent) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (isTypingTarget(event.target)) return;
     if (editOpen || rosterOpen || deleteOpen) return;
     if (event.key !== "m" && event.key !== "M") return;
     event.preventDefault();
-    onlyMissing = !onlyMissing;
-  }
-
-  async function addPaths(paths: string[]) {
-    addError = "";
-    try {
-      const photos = await api.addPhotos(activityId, paths);
-      if (detail) detail.photos = photos;
-      void beginFaceWork();
-    } catch (cause) {
-      addError = errorMessage(cause);
-    }
+    activity.onlyMissing = !activity.onlyMissing;
   }
 
   async function removeActivity() {
-    if (!detail) return;
-    deleting = true;
-    error = "";
-    try {
-      await api.deleteActivity(activityId);
+    if (await activity.delete()) {
       await goto("/activities");
-    } catch (cause) {
-      error = errorMessage(cause);
-      deleting = false;
+    } else {
       deleteOpen = false;
     }
   }
@@ -259,7 +81,7 @@
         dragging = false;
       } else {
         dragging = false;
-        if (paths.length > 0) void addPaths(paths);
+        if (paths.length > 0) void activity.addPhotos(paths);
       }
     }),
   );
@@ -267,28 +89,28 @@
 
 <svelte:window onkeydown={onkeydown} />
 
-{#if loading}
+{#if activity.loading}
   <p class="muted">Loading…</p>
-{:else if error && !detail}
+{:else if activity.error && !activity.detail}
   <div class="empty">
-    <p>{error}</p>
+    <p>{activity.error}</p>
     <a class="btn" href="/activities">Back to activities</a>
   </div>
-{:else if detail}
+{:else if activity.detail}
   <div class="page-head">
     <div>
       <a class="back" href="/activities">← Activities</a>
-      <h1>{detail.activity.name}</h1>
+      <h1>{activity.detail.activity.name}</h1>
       <p class="muted">
-        {formatDate(detail.activity.date)}
-        {#if detail.activity.semesterName}
-          · {detail.activity.semesterName}
+        {formatDate(activity.detail.activity.date)}
+        {#if activity.detail.activity.semesterName}
+          · {activity.detail.activity.semesterName}
         {/if}
-        {#if detail.activity.categoryName}
-          · {detail.activity.categoryName}
+        {#if activity.detail.activity.categoryName}
+          · {activity.detail.activity.categoryName}
         {/if}
-        {#if detail.activity.description}
-          · {detail.activity.description}
+        {#if activity.detail.activity.description}
+          · {activity.detail.activity.description}
         {/if}
       </p>
     </div>
@@ -296,11 +118,11 @@
       <button
         class="btn"
         type="button"
-        onclick={exportCoverage}
-        disabled={exporting || detail.roster.length === 0}
+        onclick={() => activity.exportCoverage()}
+        disabled={activity.exporting || activity.detail.roster.length === 0}
         title="Save this roster as a CSV file"
       >
-        {exporting ? "Exporting…" : "Export coverage"}
+        {activity.exporting ? "Exporting…" : "Export coverage"}
       </button>
       <button class="btn" type="button" onclick={() => (rosterOpen = true)}>
         Edit roster
@@ -314,14 +136,14 @@
     </div>
   </div>
 
-  {#if error}
-    <p class="banner-error">{error}</p>
+  {#if activity.error}
+    <p class="banner-error">{activity.error}</p>
   {/if}
-  {#if exportError}
-    <p class="banner-error">{exportError}</p>
+  {#if activity.exportError}
+    <p class="banner-error">{activity.exportError}</p>
   {/if}
-  {#if exportNotice}
-    <p class="banner-notice">{exportNotice}</p>
+  {#if activity.exportNotice}
+    <p class="banner-notice">{activity.exportNotice}</p>
   {/if}
 
   <section class="coverage card">
@@ -329,27 +151,32 @@
       <div>
         <p class="coverage-line">
           <strong>
-            {#key photographed}
-              <span class="figure-value">{photographed}</span>
+            {#key activity.photographed}
+              <span class="figure-value">{activity.photographed}</span>
             {/key}
           </strong>
-          of {total} photographed
+          of {activity.total} photographed
         </p>
         <p class="muted coverage-note">
-          {#if total === 0}
+          {#if activity.total === 0}
             There is no roster for this activity yet.
-          {:else if missing === 0}
+          {:else if activity.missing === 0}
             Everyone on the roster has a photo.
           {:else}
-            {missing}
-            {missing === 1 ? "student still needs" : "students still need"} a photo.
+            {activity.missing}
+            {activity.missing === 1
+              ? "student still needs"
+              : "students still need"} a photo.
           {/if}
         </p>
       </div>
-      <CoverageBadge {photographed} total={total} />
+      <CoverageBadge
+        photographed={activity.photographed}
+        total={activity.total}
+      />
     </div>
     <div class="bar" aria-hidden="true">
-      <div style={`width:${percent}%`}></div>
+      <div style={`width:${activity.percent}%`}></div>
     </div>
   </section>
 
@@ -357,35 +184,35 @@
     <header class="section-head">
       <div>
         <h2>Roster</h2>
-        <span class="muted">{total} students</span>
+        <span class="muted">{activity.total} students</span>
       </div>
       <div class="roster-tools">
         <button
           type="button"
           class="btn small"
           title="Sets each count to the higher of its current value and the number of photos tagged to that student. Nothing changes until you press it."
-          disabled={applyingTags || detail.roster.length === 0}
-          onclick={applyTags}
+          disabled={activity.applyingTags || activity.detail.roster.length === 0}
+          onclick={() => activity.syncCountsFromTags()}
         >
-          {applyingTags ? "Syncing…" : "Sync counts from tags"}
+          {activity.applyingTags ? "Syncing…" : "Sync counts from tags"}
         </button>
         <button
           type="button"
           class="btn small"
-          class:primary={onlyMissing}
+          class:primary={activity.onlyMissing}
           title="Show only students with no photos yet (press M)"
-          onclick={() => (onlyMissing = !onlyMissing)}
+          onclick={() => (activity.onlyMissing = !activity.onlyMissing)}
         >
-          Only missing ({missing})
+          Only missing ({activity.missing})
         </button>
       </div>
     </header>
 
-    {#if notice}
-      <p class="banner-notice">{notice}</p>
+    {#if activity.notice}
+      <p class="banner-notice">{activity.notice}</p>
     {/if}
 
-    {#if detail.roster.length === 0}
+    {#if activity.detail.roster.length === 0}
       <div class="empty roster-empty">
         <p>Nobody is on this roster yet.</p>
         <button
@@ -396,13 +223,13 @@
           Add students to the roster
         </button>
       </div>
-    {:else if rows.length === 0}
+    {:else if activity.rows.length === 0}
       <div class="empty roster-empty">
         Everyone on this roster has a photo.
       </div>
     {:else}
       <ul class="people">
-        {#each rows as row (row.studentId)}
+        {#each activity.rows as row (row.studentId)}
           <li
             class="person"
             class:done={row.photoCount > 0}
@@ -417,7 +244,8 @@
               aria-label={row.photoCount > 0
                 ? `Mark ${row.name} as not photographed`
                 : `Mark ${row.name} as photographed`}
-              onclick={() => setCount(row, row.photoCount > 0 ? 0 : 1)}
+              onclick={() =>
+                activity.setCount(row, row.photoCount > 0 ? 0 : 1)}
             >
               {#if row.photoCount > 0}✓{/if}
             </button>
@@ -442,7 +270,7 @@
                 class="step"
                 aria-label={`One fewer photo of ${row.name}`}
                 disabled={row.photoCount === 0}
-                onclick={() => setCount(row, row.photoCount - 1)}
+                onclick={() => activity.setCount(row, row.photoCount - 1)}
               >
                 −
               </button>
@@ -454,13 +282,13 @@
                 aria-label={`Photos of ${row.name}`}
                 value={row.photoCount === 0 ? "" : row.photoCount}
                 onchange={(event) =>
-                  setCount(row, Number(event.currentTarget.value))}
+                  activity.setCount(row, Number(event.currentTarget.value))}
               />
               <button
                 type="button"
                 class="step"
                 aria-label={`One more photo of ${row.name}`}
-                onclick={() => setCount(row, row.photoCount + 1)}
+                onclick={() => activity.setCount(row, row.photoCount + 1)}
               >
                 +
               </button>
@@ -476,7 +304,8 @@
       <div>
         <h2>Photos</h2>
         <span class="muted">
-          {detail.photos.length} {detail.photos.length === 1 ? "file" : "files"}
+          {activity.detail.photos.length}
+          {activity.detail.photos.length === 1 ? "file" : "files"}
           · drop more anywhere on this screen
         </span>
       </div>
@@ -498,16 +327,16 @@
       </div>
     </header>
 
-    {#if addError}
-      <p class="banner-error">{addError}</p>
+    {#if activity.addError}
+      <p class="banner-error">{activity.addError}</p>
     {/if}
 
-    {#if detail.faces.job.consentedChildren > 0}
+    {#if activity.detail.faces.job.consentedChildren > 0}
       <FaceTray
         activityId={activityId}
-        faces={detail.faces}
-        photos={detail.photos}
-        onchanged={reload}
+        faces={activity.detail.faces}
+        photos={activity.detail.photos}
+        onchanged={() => activity.reload()}
         onshow={showPhoto}
       />
     {:else}
@@ -520,27 +349,30 @@
     {#if photosMode === "tag"}
       <div in:fade={{ duration: 160 }}>
         <PhotoPile
-          photos={detail.photos}
-          roster={detail.roster}
-          suggestions={detail.faces.suggestions}
-          onchanged={reload}
+          photos={activity.detail.photos}
+          roster={activity.detail.roster}
+          suggestions={activity.detail.faces.suggestions}
+          onchanged={() => activity.reload()}
           {focusPhotoId}
         />
       </div>
     {:else}
       <div in:fade={{ duration: 160 }}>
-        <PhotoSort photos={detail.photos} roster={detail.roster} />
+        <PhotoSort
+          photos={activity.detail.photos}
+          roster={activity.detail.roster}
+        />
       </div>
     {/if}
   </section>
 
   {#if editOpen}
     <ActivityForm
-      activity={detail.activity}
+      activity={activity.detail.activity}
       onclose={() => (editOpen = false)}
       onsaved={() => {
         editOpen = false;
-        reload();
+        activity.reload();
       }}
     />
   {/if}
@@ -548,11 +380,11 @@
   {#if rosterOpen}
     <RosterEditor
       activityId={activityId}
-      roster={detail.roster}
+      roster={activity.detail.roster}
       onclose={() => (rosterOpen = false)}
       onsaved={() => {
         rosterOpen = false;
-        reload();
+        activity.reload();
       }}
     />
   {/if}
@@ -560,8 +392,8 @@
   {#if deleteOpen}
     <Modal title="Delete activity?" onclose={() => (deleteOpen = false)}>
       <p class="muted delete-copy">
-        Deleting “{detail.activity.name}” also removes its roster and the list of
-        photos attached to it. Photo files on disk are left untouched.
+        Deleting “{activity.detail.activity.name}” also removes its roster and
+        the list of photos attached to it. Photo files on disk are left untouched.
       </p>
       <div class="delete-actions">
         <button type="button" class="btn" onclick={() => (deleteOpen = false)}>
@@ -571,9 +403,9 @@
           type="button"
           class="btn danger-solid"
           onclick={removeActivity}
-          disabled={deleting}
+          disabled={activity.deleting}
         >
-          {deleting ? "Deleting…" : "Delete activity"}
+          {activity.deleting ? "Deleting…" : "Delete activity"}
         </button>
       </div>
     </Modal>
