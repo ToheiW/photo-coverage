@@ -69,6 +69,7 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 - If a chosen photo is removed from its activity, the selection disappears with it and Reports shows a dismissible notice naming the affected students.
 - Editing an activity's semester carries its selections into the new semester and clears Done for the affected students. Changing its category is refused when it would leave a student with two activities of the same category, or leave a chosen activity uncategorised.
 - A photo may appear in several students' reports.
+- Refusals are product messages shown to the teacher verbatim. A database failure is passed through unchanged rather than dressed up as a rule.
 
 ### Report progress
 - Completed means two activities from different categories, each with at least one photo. A student with a one-photo activity stays completed and carries a warning.
@@ -118,6 +119,7 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 ### Reports
 - A top-level destination beside Students, covered by ⌘4.
 - Requires a concrete semester; with "All semesters" selected it explains that a semester must be chosen.
+- Above the progress header, a **chosen activities** card lists each activity selected that semester with its category, the number of children who chose it, and their names (first two, then "+N more"). Rows sort by participation, then by activity name; the card is hidden when nothing is selected.
 - Lists every active student alphabetically, including those with nothing chosen yet.
 - Each row collapses: the header shows the student, their Done tick, chosen activity and photo counts, and any warning. Expanding lists the categorised activities where the student has tagged or chosen photos, each with its category and selected count, a "Show untagged" toggle, and the photo grid.
 - Choosing a photo that would break a rule is refused inline with the reason; a fourth photo asks for confirmation first.
@@ -173,7 +175,9 @@ Each slice is independently runnable and leaves the app usable.
 
 ## Technical Constraints
 
-- Tauri's asset protocol must be enabled so the webview can display local file paths (`assetProtocol` allowlist / scope in `tauri.conf.json`). Thumbnails then point at the original file; nothing is copied.
+- Images reach the webview through the app's own `preview://` protocol: non-HEIC files are sent as they are, and HEIC is converted once through the platform decoder into a display-sized JPEG because WebKit cannot render the raw container. Photo files remain path references, never copies (ADR 0005).
+- The conversion caches — one for display previews, one for face decoding — are derived and disposable. They are swept after 30 days; a pruned entry is regenerated on demand.
+- Analysis starts after a short delay (900 ms) when an activity is first opened, so previews load before analysis competes for CPU and disk. Adding photos starts it immediately.
 - "Last opened activity" is a single persisted setting (one key in the database, read on startup).
 - The selected semester is one persisted setting: a semester id, or "all".
 - Report selections are photo rows keyed by student and photo; their activity and semester are read through the photo, so an activity's semester change carries them along.

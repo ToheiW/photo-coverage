@@ -40,6 +40,10 @@ _Avoid_: pick, export set, shortlist
 One activity in a student's report. A report holds two, from two different categories, and photos are numbered in the activity's pile order.
 _Avoid_: item, entry
 
+**Chosen activities**:
+The Reports card that lists, per activity, how many children chose photos from it and who they are.
+_Avoid_: tracker, participation list, activity breakdown
+
 **Done**:
 The teacher's sign-off that one student's semester report has been reviewed. It clears by itself whenever that student's selections change.
 _Avoid_: complete, finished, locked
