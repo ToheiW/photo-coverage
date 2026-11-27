@@ -12,11 +12,13 @@
   let {
     student,
     semesterId,
+    activityUseCounts,
     onchanged,
   }: {
     student: ReportStudent;
     semesterId: number;
-    onchanged: () => void;
+    activityUseCounts: ReadonlyMap<number, number>;
+    onchanged: () => Promise<void>;
   } = $props();
 
   let expanded = $state(false);
@@ -33,20 +35,20 @@
   } | null>(null);
 
   async function loadPhotos() {
-    loading = true;
     try {
       activities = await api.listReportPhotos(student.studentId, semesterId);
       error = "";
     } catch (cause) {
       error = errorMessage(cause);
-    } finally {
-      loading = false;
     }
   }
 
   async function toggleExpanded() {
     expanded = !expanded;
-    if (expanded) await loadPhotos();
+    if (!expanded || loading) return;
+    loading = true;
+    await loadPhotos();
+    loading = false;
   }
 
   function chosen(activity: ReportActivityPhotos): number {
@@ -81,8 +83,7 @@
       } else {
         await api.selectReportPhoto(student.studentId, photo.id);
       }
-      await loadPhotos();
-      onchanged();
+      await Promise.all([onchanged(), loadPhotos()]);
     } catch (cause) {
       const message = errorMessage(cause);
       if (message === "MORE_THAN_THREE") {
@@ -107,8 +108,7 @@
     error = "";
     try {
       await api.selectReportPhoto(student.studentId, photoId, true);
-      await loadPhotos();
-      onchanged();
+      await Promise.all([onchanged(), loadPhotos()]);
     } catch (cause) {
       error = errorMessage(cause);
     } finally {
@@ -193,10 +193,16 @@
         </p>
       {:else}
         {#each activities as activity (activity.activityId)}
+          {@const useCount = activityUseCounts.get(activity.activityId) ?? 0}
           <div class="activity">
             <div class="activity-head">
               <span class="category">{activity.categoryName}</span>
               <span class="activity-name">{activity.name}</span>
+              <span class="count">
+                {useCount === 0
+                  ? "Not yet used"
+                  : `Already used ${useCount} ${useCount === 1 ? "time" : "times"}`}
+              </span>
               <span class="count" class:low={chosen(activity) === 1}>
                 {chosen(activity)} chosen
               </span>

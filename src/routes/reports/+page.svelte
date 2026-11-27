@@ -31,13 +31,15 @@
     }
     const mine = ++requestId;
     try {
-      const [next, nextNotices] = await Promise.all([
+      const [next, nextNotices] = await Promise.allSettled([
         api.getReportOverview(semesterId),
         api.listReportNotices(),
       ]);
       if (mine !== requestId) return;
-      overview = next;
-      notices = nextNotices;
+      if (next.status === "fulfilled") overview = next.value;
+      if (nextNotices.status === "fulfilled") notices = nextNotices.value;
+      if (next.status === "rejected") throw next.reason;
+      if (nextNotices.status === "rejected") throw nextNotices.reason;
       error = "";
     } catch (cause) {
       if (mine !== requestId) return;
@@ -130,6 +132,10 @@
         (a, b) => b.names.length - a.names.length || a.name.localeCompare(b.name),
       );
   });
+
+  let activityUseCounts = $derived(
+    new Map(chosenActivities.map(({ activityId, names }) => [activityId, names.length])),
+  );
 
   function summariseNames(names: string[]) {
     const extra = names.length - 2;
@@ -238,6 +244,7 @@
       {#each overview.students as student (student.studentId)}
         <ReportRow
           {student}
+          {activityUseCounts}
           semesterId={overview.semester.id}
           onchanged={reload}
         />
