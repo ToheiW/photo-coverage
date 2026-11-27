@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     api,
@@ -27,6 +27,15 @@
     focusPhotoId?: number | null;
   } = $props();
 
+  const TAGGER_SEARCH_THRESHOLD = 8;
+
+  type PileFilter = "all" | "untagged" | "suggestions" | "missing";
+
+  let filter = $state<PileFilter>("all");
+  let openTaggerId = $state<number | null>(null);
+  let taggerPlacement = $state<"up" | "down">("up");
+  let taggerQuery = $state("");
+  let taggerSearchInput = $state<HTMLInputElement | null>(null);
   let flash = $state<number | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -40,18 +49,123 @@
     return map;
   });
 
+  let untaggedCount = $derived(
+    photos.filter((photo) => taggedStudentIds(photo).length === 0).length,
+  );
+  let suggestionsCount = $derived(
+    photos.filter((photo) => (byPhoto.get(photo.id)?.length ?? 0) > 0).length,
+  );
+  let missingCount = $derived(photos.filter((photo) => !photo.exists).length);
+
+  let visiblePhotos = $derived.by(() => {
+    switch (filter) {
+      case "untagged":
+        return photos.filter((photo) => taggedStudentIds(photo).length === 0);
+      case "suggestions":
+        return photos.filter((photo) => (byPhoto.get(photo.id)?.length ?? 0) > 0);
+      case "missing":
+        return photos.filter((photo) => !photo.exists);
+      default:
+        return photos;
+    }
+  });
+
+  let filteredRoster = $derived.by(() => {
+    const query = taggerQuery.trim().toLowerCase();
+    if (!query) return roster;
+    return roster.filter((entry) => entry.name.toLowerCase().includes(query));
+  });
+
+  $effect(() => {
+    if (
+      (filter === "suggestions" && suggestionsCount === 0) ||
+      (filter === "missing" && missingCount === 0)
+    ) {
+      filter = "all";
+    }
+  });
+
+  $effect(() => {
+    if (
+      openTaggerId !== null &&
+      !visiblePhotos.some((photo) => photo.id === openTaggerId)
+    ) {
+      closeTagger();
+    }
+  });
+
+  function closeTagger() {
+    openTaggerId = null;
+    taggerQuery = "";
+  }
+
+  function toggleTagger(photoId: number, trigger: HTMLElement) {
+    if (openTaggerId === photoId) {
+      closeTagger();
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const neededAbove = roster.length > TAGGER_SEARCH_THRESHOLD ? 240 : 200;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    taggerPlacement =
+      rect.top < neededAbove && spaceBelow >= rect.top ? "down" : "up";
+    taggerQuery = "";
+    openTaggerId = photoId;
+    if (roster.length > TAGGER_SEARCH_THRESHOLD) {
+      void tick().then(() => {
+        if (openTaggerId === photoId) taggerSearchInput?.focus();
+      });
+    }
+  }
+
+  function handleWindowClick(event: MouseEvent) {
+    if (openTaggerId === null) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest(`[data-tagger-id="${openTaggerId}"]`)
+    ) {
+      return;
+    }
+    closeTagger();
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (openTaggerId === null || lightboxIndex !== null) return;
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    closeTagger();
+  }
+
   $effect(() => {
     const target = focusPhotoId;
     if (!target) return;
-    const element = document.getElementById(`photo-${target}`);
-    if (!element) return;
-    element.scrollIntoView({ behavior: "smooth", block: "center" });
-    flash = target;
-    if (flashTimer) clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => {
-      flash = null;
-      flashTimer = null;
-    }, 1400);
+
+    const currentlyVisible = untrack(() =>
+      visiblePhotos.some((photo) => photo.id === target),
+    );
+    const existsInPile = untrack(() =>
+      photos.some((photo) => photo.id === target),
+    );
+
+    const scrollAndFlash = () => {
+      if (focusPhotoId !== target) return;
+      const element = document.getElementById(`photo-${target}`);
+      if (!element) return;
+      element.scrollIntoView({ behavior: "smooth", block: "center" });
+      flash = target;
+      if (flashTimer) clearTimeout(flashTimer);
+      flashTimer = setTimeout(() => {
+        flash = null;
+        flashTimer = null;
+      }, 1400);
+    };
+
+    if (!currentlyVisible && existsInPile) {
+      filter = "all";
+      void tick().then(scrollAndFlash);
+    } else {
+      scrollAndFlash();
+    }
   });
 
   onDestroy(() => {
@@ -63,7 +177,7 @@
   let message = $state("");
 
   let lightboxItems = $derived<LightboxItem[]>(
-    photos.map((photo) => ({
+    visiblePhotos.map((photo) => ({
       id: photo.id,
       path: photo.path,
       fileName: photo.fileName,
@@ -233,6 +347,8 @@
   }
 </script>
 
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
+
 {#if message}
   <p class="banner-error">{message}</p>
 {/if}
@@ -242,8 +358,56 @@
     No photos yet. Drop a batch anywhere on this screen to add them.
   </div>
 {:else}
-  <div class="grid">
-    {#each photos as photo, idx (photo.id)}
+  <div class="filter-bar" role="group" aria-label="Filter photos">
+    <button
+      type="button"
+      class="filter-pill"
+      class:active={filter === "all"}
+      aria-pressed={filter === "all"}
+      onclick={() => (filter = "all")}
+    >
+      All ({photos.length})
+    </button>
+    <button
+      type="button"
+      class="filter-pill"
+      class:active={filter === "untagged"}
+      aria-pressed={filter === "untagged"}
+      onclick={() => (filter = "untagged")}
+    >
+      Untagged ({untaggedCount})
+    </button>
+    {#if suggestionsCount > 0}
+      <button
+        type="button"
+        class="filter-pill"
+        class:active={filter === "suggestions"}
+        aria-pressed={filter === "suggestions"}
+        onclick={() => (filter = "suggestions")}
+      >
+        Has suggestions ({suggestionsCount})
+      </button>
+    {/if}
+    {#if missingCount > 0}
+      <button
+        type="button"
+        class="filter-pill"
+        class:active={filter === "missing"}
+        aria-pressed={filter === "missing"}
+        onclick={() => (filter = "missing")}
+      >
+        Missing files ({missingCount})
+      </button>
+    {/if}
+  </div>
+
+  {#if visiblePhotos.length === 0}
+    <div class="empty pile-empty">
+      No photos match this filter.
+    </div>
+  {:else}
+    <div class="grid">
+      {#each visiblePhotos as photo, idx (photo.id)}
       <figure
         class="tile"
         class:flash={flash === photo.id}
@@ -297,48 +461,82 @@
               {/each}
             </div>
           {/if}
-          <details class="tagger">
-            <summary title={taggedNames(photo).join(", ")}>
+          <div
+            class="tagger"
+            class:open={openTaggerId === photo.id}
+            data-tagger-id={photo.id}
+          >
+            <button
+              type="button"
+              class="tagger-trigger"
+              title={taggedNames(photo).join(", ")}
+              aria-expanded={openTaggerId === photo.id}
+              aria-haspopup="true"
+              onclick={(event) => toggleTagger(photo.id, event.currentTarget)}
+            >
               {#if taggedStudentIds(photo).length === 0}
                 <span class="untagged">Untagged</span>
               {:else}
                 {taggedNames(photo).join(", ")}
               {/if}
-            </summary>
-            {#if roster.length === 0}
-              <p class="tag-empty">Add a roster to tag students.</p>
-            {:else}
-              <ul class="tag-menu">
-                {#each roster as entry (entry.studentId)}
-                  <li>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={photo.tagSources[entry.studentId] !== undefined}
-                        onchange={() => tag(photo, entry.studentId)}
-                      />
-                      <span>{entry.name}</span>
-                      {#if provenance(photo.tagSources[entry.studentId])}
-                        <Tooltip
-                          text={provenanceHelp(photo.tagSources[entry.studentId])}
-                          focusable
-                          underline
-                        >
-                          <span class="prov">
-                            {provenance(photo.tagSources[entry.studentId])}
-                          </span>
-                        </Tooltip>
-                      {/if}
-                    </label>
-                  </li>
-                {/each}
-              </ul>
+            </button>
+            {#if openTaggerId === photo.id}
+              <div
+                class="tag-menu"
+                class:down={taggerPlacement === "down"}
+                data-placement={taggerPlacement}
+              >
+                {#if roster.length === 0}
+                  <p class="tag-empty">Add a roster to tag students.</p>
+                {:else}
+                  {#if roster.length > TAGGER_SEARCH_THRESHOLD}
+                    <input
+                      bind:this={taggerSearchInput}
+                      bind:value={taggerQuery}
+                      type="search"
+                      class="tag-search"
+                      placeholder="Filter students…"
+                      aria-label="Filter students"
+                    />
+                  {/if}
+                  {#if filteredRoster.length === 0}
+                    <p class="tag-empty">No matching students.</p>
+                  {:else}
+                    <ul class="tag-list">
+                      {#each filteredRoster as entry (entry.studentId)}
+                        <li>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={photo.tagSources[entry.studentId] !== undefined}
+                              onchange={() => tag(photo, entry.studentId)}
+                            />
+                            <span>{entry.name}</span>
+                            {#if provenance(photo.tagSources[entry.studentId])}
+                              <Tooltip
+                                text={provenanceHelp(photo.tagSources[entry.studentId])}
+                                focusable
+                                underline
+                              >
+                                <span class="prov">
+                                  {provenance(photo.tagSources[entry.studentId])}
+                                </span>
+                              </Tooltip>
+                            {/if}
+                          </label>
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                {/if}
+              </div>
             {/if}
-          </details>
+          </div>
         </figcaption>
       </figure>
     {/each}
-  </div>
+    </div>
+  {/if}
 {/if}
 
 {#if lightboxIndex !== null && lightboxItems.length > 0}
@@ -364,6 +562,39 @@
 {/if}
 
 <style>
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.85rem;
+  }
+
+  .filter-pill {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 0.28rem 0.7rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition:
+      background-color var(--motion-fast) var(--ease),
+      border-color var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease);
+  }
+
+  .filter-pill:hover {
+    border-color: #cfc8b8;
+    color: var(--ink);
+  }
+
+  .filter-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-dark);
+  }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
@@ -424,7 +655,11 @@
     border-radius: 0 0 12px 12px;
   }
 
-  .tagger summary {
+  .tagger-trigger {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
     font-size: 0.75rem;
     padding: 0.28rem 0.4rem;
     border: 1px solid var(--line);
@@ -434,14 +669,9 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    list-style: none;
   }
 
-  .tagger summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .tagger[open] summary {
+  .tagger.open .tagger-trigger {
     color: var(--ink);
     border-color: var(--ink);
   }
@@ -456,11 +686,7 @@
     left: 0.4rem;
     right: 0.4rem;
     bottom: calc(100% + 0.2rem);
-    margin: 0;
     padding: 0.3rem;
-    list-style: none;
-    max-height: 11rem;
-    overflow-y: auto;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -471,11 +697,40 @@
       transform var(--motion-fast) var(--ease);
   }
 
+  .tag-menu.down {
+    bottom: auto;
+    top: calc(100% + 0.2rem);
+    transform-origin: top center;
+  }
+
   @starting-style {
     .tag-menu {
       opacity: 0;
       transform: translateY(4px) scale(0.99);
     }
+
+    .tag-menu.down {
+      transform: translateY(-4px) scale(0.99);
+    }
+  }
+
+  .tag-search {
+    width: 100%;
+    margin-bottom: 0.3rem;
+    padding: 0.26rem 0.45rem;
+    font-size: 0.74rem;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .tag-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 11rem;
+    overflow-y: auto;
   }
 
   .tag-menu label {
@@ -492,7 +747,7 @@
     background: #f1ece0;
   }
 
-  .tag-menu input {
+  .tag-list input {
     width: auto;
     margin: 0;
     flex: none;

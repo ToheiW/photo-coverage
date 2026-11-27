@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { fade } from "svelte/transition";
   import { goto } from "$app/navigation";
+  import { open } from "@tauri-apps/plugin-dialog";
   import { ActivityStore } from "$lib/activity.svelte";
   import { onFileDrop } from "$lib/dragDrop";
   import { formatDate, isTypingTarget } from "$lib/utils";
@@ -76,6 +77,21 @@
     } else {
       deleteOpen = false;
     }
+  }
+
+  async function pickPhotos() {
+    const picked = await open({
+      multiple: true,
+      title: "Add photos",
+      filters: [
+        {
+          name: "Images",
+          extensions: ["jpg", "jpeg", "png", "heic", "heif", "webp", "bmp", "gif"],
+        },
+      ],
+    });
+    const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    if (paths.length > 0) await activity.addPhotos(paths);
   }
 
   onMount(() =>
@@ -285,7 +301,7 @@
             </button>
             <Avatar name={row.name} picturePath={row.picturePath} size={34} />
             <div class="who">
-              <span class="who-name">{row.name}</span>
+              <a class="who-name" href={`/students/${row.studentId}`}>{row.name}</a>
               {#if !row.active}
                 <span class="inactive">Inactive</span>
               {/if}
@@ -343,25 +359,30 @@
           · drop more anywhere on this screen
         </span>
       </div>
-      <div class="mode-toggle" role="group" aria-label="Photo view">
-        <Tooltip text="Assign students to photos and review face suggestions.">
-          <button
-            type="button"
-            class:on={photosMode === "tag"}
-            onclick={() => (photosMode = "tag")}
-          >
-            Tag
-          </button>
-        </Tooltip>
-        <Tooltip text="Group photos by tagged student and select files to export. Multi-tagged photos appear in each student's group.">
-          <button
-            type="button"
-            class:on={photosMode === "sort"}
-            onclick={() => (photosMode = "sort")}
-          >
-            Sort
-          </button>
-        </Tooltip>
+      <div class="photos-tools">
+        <button type="button" class="btn small" onclick={pickPhotos}>
+          Add photos…
+        </button>
+        <div class="mode-toggle" role="group" aria-label="Photo view">
+          <Tooltip text="Assign students to photos and review face suggestions.">
+            <button
+              type="button"
+              class:on={photosMode === "tag"}
+              onclick={() => (photosMode = "tag")}
+            >
+              Tag
+            </button>
+          </Tooltip>
+          <Tooltip text="Group photos by tagged student and select files to export. Multi-tagged photos appear in each student's group.">
+            <button
+              type="button"
+              class:on={photosMode === "sort"}
+              onclick={() => (photosMode = "sort")}
+            >
+              Sort
+            </button>
+          </Tooltip>
+        </div>
       </div>
     </header>
 
@@ -549,12 +570,15 @@
     flex-wrap: wrap;
   }
 
-  .roster-tools {
+  .roster-tools,
+  .photos-tools {
     flex: none;
+    align-items: center;
     justify-content: flex-end;
   }
 
   .mode-toggle {
+    display: flex;
     flex: none;
     align-items: stretch;
     flex-wrap: nowrap;
@@ -660,9 +684,16 @@
   .who-name {
     font-weight: 600;
     font-size: 0.95rem;
+    color: inherit;
+    text-decoration: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .who-name:hover {
+    color: var(--accent-dark);
+    text-decoration: underline;
   }
 
   .face-mark {

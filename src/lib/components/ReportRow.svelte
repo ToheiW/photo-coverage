@@ -18,6 +18,7 @@
     type ReportStudent,
   } from "$lib/api";
   import Modal from "./Modal.svelte";
+  import PhotoLightbox, { type LightboxItem } from "./PhotoLightbox.svelte";
   import Tooltip from "./Tooltip.svelte";
   import { READY_TOOLTIP } from "$lib/tooltipCopy";
 
@@ -47,6 +48,9 @@
     activityName: string;
     count: number;
   } | null>(null);
+  let lightbox = $state<{ activityId: number; initialIndex: number } | null>(
+    null,
+  );
 
   async function loadPhotos() {
     try {
@@ -200,6 +204,54 @@
       (activity) => `${activity.categoryName} · ${activity.name} ${activity.photoCount}`,
     ),
   );
+
+  let lightboxActivity = $derived.by(() => {
+    const current = lightbox;
+    if (!current) return null;
+    return activities.find((a) => a.activityId === current.activityId) ?? null;
+  });
+
+  let lightboxPhotos = $derived(
+    lightboxActivity ? visible(lightboxActivity) : [],
+  );
+
+  let lightboxItems = $derived<LightboxItem[]>(
+    lightboxPhotos.map((photo) => ({
+      id: photo.id,
+      path: photo.path,
+      fileName: photo.fileName,
+      exists: photo.exists,
+    })),
+  );
+
+  function openLightbox(activity: ReportActivityPhotos, photoId: number) {
+    const photos = visible(activity);
+    const initialIndex = photos.findIndex((photo) => photo.id === photoId);
+    if (initialIndex === -1) return;
+    lightbox = { activityId: activity.activityId, initialIndex };
+  }
+
+  function onPhotoKeydown(
+    event: KeyboardEvent,
+    activity: ReportActivityPhotos,
+    photo: ReportPhoto,
+  ) {
+    if (event.key === " ") {
+      event.preventDefault();
+      openLightbox(activity, photo.id);
+    }
+  }
+
+  function isLightboxSelected(item: LightboxItem): boolean {
+    return lightboxPhotos.find((photo) => photo.id === item.id)?.selected ?? false;
+  }
+
+  function toggleLightboxSelect(item: LightboxItem) {
+    if (!lightboxActivity) return;
+    const photo = lightboxPhotos.find((entry) => entry.id === item.id);
+    if (!photo) return;
+    void pick(lightboxActivity, photo);
+  }
 </script>
 
 <section class="student">
@@ -319,26 +371,41 @@
 
             <div class="photos">
               {#each visible(activity) as photo (photo.id)}
-                <button
-                  class="photo"
-                  class:selected={photo.selected}
-                  type="button"
-                  title={photo.fileName}
-                  disabled={busyPhoto === photo.id}
-                  onclick={() => pick(activity, photo)}
-                >
-                  {#if photo.exists}
-                    <img src={mediaUrl(photo.path)} alt={photo.fileName} />
-                  {:else}
-                    <span class="missing" aria-hidden="true">⛌</span>
-                  {/if}
-                  {#if photo.selected}
-                    <span class="tick" aria-hidden="true">✓</span>
-                  {/if}
-                  {#if !photo.tagged}
-                    <span class="untagged">untagged</span>
-                  {/if}
-                </button>
+                <div class="photo-tile">
+                  <button
+                    class="photo"
+                    class:selected={photo.selected}
+                    type="button"
+                    title={photo.fileName}
+                    disabled={busyPhoto === photo.id}
+                    onclick={() => pick(activity, photo)}
+                    onkeydown={(event) => onPhotoKeydown(event, activity, photo)}
+                  >
+                    {#if photo.exists}
+                      <img src={mediaUrl(photo.path)} alt={photo.fileName} />
+                    {:else}
+                      <span class="missing" aria-hidden="true">⛌</span>
+                    {/if}
+                    {#if photo.selected}
+                      <span class="tick" aria-hidden="true">✓</span>
+                    {/if}
+                    {#if !photo.tagged}
+                      <span class="untagged">untagged</span>
+                    {/if}
+                  </button>
+                  <button
+                    class="zoom-btn"
+                    type="button"
+                    aria-label={`Inspect ${photo.fileName}`}
+                    title="Inspect photo (Space)"
+                    onclick={(event) => {
+                      event.stopPropagation();
+                      openLightbox(activity, photo.id);
+                    }}
+                  >
+                    <span aria-hidden="true">⤢</span>
+                  </button>
+                </div>
               {/each}
             </div>
           </div>
@@ -352,6 +419,16 @@
     </div>
   {/if}
 </section>
+
+{#if lightbox && lightboxItems.length > 0}
+  <PhotoLightbox
+    items={lightboxItems}
+    initialIndex={lightbox.initialIndex}
+    isSelected={isLightboxSelected}
+    ontoggleSelect={toggleLightboxSelect}
+    onclose={() => (lightbox = null)}
+  />
+{/if}
 
 {#if confirmPick}
   <Modal title="More than three photos" onclose={() => (confirmPick = null)}>
@@ -557,15 +634,54 @@
     gap: 0.5rem;
   }
 
-  .photo {
+  .photo-tile {
     position: relative;
     aspect-ratio: 1;
+  }
+
+  .photo {
+    position: relative;
+    width: 100%;
+    height: 100%;
     border-radius: 10px;
     overflow: hidden;
     border: 2px solid transparent;
     background: #ece7db;
     padding: 0;
     cursor: pointer;
+    display: block;
+  }
+
+  .zoom-btn {
+    position: absolute;
+    left: 0.25rem;
+    top: 0.25rem;
+    width: 1.45rem;
+    height: 1.45rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: rgba(28, 31, 26, 0.76);
+    color: #fff;
+    font-size: 0.78rem;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--motion-fast) var(--ease);
+  }
+
+  .photo-tile:hover .zoom-btn,
+  .photo-tile:focus-within .zoom-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .zoom-btn:hover {
+    background: rgba(28, 31, 26, 0.92);
   }
 
   .photo img {

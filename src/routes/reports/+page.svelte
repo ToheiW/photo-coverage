@@ -1,5 +1,6 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import Modal from "$lib/components/Modal.svelte";
   import ReportRow, { type ReportActivitySort } from "$lib/components/ReportRow.svelte";
   import ReportStatsCard from "$lib/components/ReportStatsCard.svelte";
@@ -15,8 +16,14 @@
   let overview = $state<ReportOverview | null>(null);
   let notices = $state<string[]>([]);
   let loading = $state(true);
+  let reloading = $state(false);
   let error = $state("");
   let activitySort = $state<ReportActivitySort>("least-used");
+  let usedExpanded = $state(false);
+  let query = $state("");
+  let statusFilter = $state<"all" | "not-ready" | "ready" | "not-done">("all");
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let hasLoaded = false;
   let requestId = 0;
 
   let exportOpen = $state(false);
@@ -25,14 +32,23 @@
   let exportError = $state("");
   let summary = $state<ReportExportSummary | null>(null);
 
-  async function reload() {
+  async function reload(showBusy = false) {
     const semesterId = semesters.selectedId;
     if (semesterId === null) {
       overview = null;
+      hasLoaded = false;
       loading = false;
+      reloading = false;
       return;
     }
     const mine = ++requestId;
+    if (showBusy) {
+      if (hasLoaded) {
+        reloading = true;
+      } else {
+        loading = true;
+      }
+    }
     try {
       const [next, nextNotices] = await Promise.allSettled([
         api.getReportOverview(semesterId),
@@ -48,15 +64,18 @@
       if (mine !== requestId) return;
       error = errorMessage(cause);
     } finally {
-      if (mine === requestId) loading = false;
+      if (mine === requestId) {
+        if (overview !== null) hasLoaded = true;
+        loading = false;
+        reloading = false;
+      }
     }
   }
 
   $effect(() => {
     if (!semesters.loaded) return;
     void semesters.selectedId;
-    loading = true;
-    void reload();
+    void reload(true);
   });
 
   async function dismissNotices() {
@@ -96,10 +115,73 @@
     }
   }
 
+  async function revealExportFolder() {
+    if (!summary) return;
+    exportError = "";
+    try {
+      await revealItemInDir(summary.folder);
+    } catch (cause) {
+      exportError = errorMessage(cause);
+    }
+  }
+
   let withSelections = $derived(
     overview?.students.filter((student) => student.activities.length > 0)
       .length ?? 0,
   );
+
+  let statusCounts = $derived.by(() => {
+    const students = overview?.students ?? [];
+    let notReady = 0;
+    let ready = 0;
+    let notDone = 0;
+    for (const student of students) {
+      if (student.ready) {
+        ready += 1;
+      } else {
+        notReady += 1;
+      }
+      if (!student.done) {
+        notDone += 1;
+      }
+    }
+    return {
+      all: students.length,
+      notReady,
+      ready,
+      notDone,
+    };
+  });
+
+  let filteredStudents = $derived.by(() => {
+    const students = overview?.students ?? [];
+    const needle = query.trim().toLowerCase();
+    return students.filter((student) => {
+      if (statusFilter === "not-ready" && student.ready) return false;
+      if (statusFilter === "ready" && !student.ready) return false;
+      if (statusFilter === "not-done" && student.done) return false;
+      if (needle && !student.name.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  });
+
+  function onkeydown(event: KeyboardEvent) {
+    if (
+      exportOpen ||
+      document.querySelector('[role="dialog"]') ||
+      !event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    if (event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    }
+  }
 
   // One entry per activity, counting children rather than photos, so three of
   // Abby's pictures still add a single child to Mirror Face Introduction.
@@ -142,6 +224,8 @@
   }
 </script>
 
+<svelte:window {onkeydown} />
+
 <div class="page-head">
   <div>
     <h1>Reports</h1>
@@ -180,33 +264,42 @@
 {:else if loading}
   <p class="muted">Loading…</p>
 {:else if overview}
-  {#if usedActivities.length > 0}
+  <div class="content" class:reloading aria-busy={reloading ? "true" : undefined}>
+    {#if usedActivities.length > 0}
     <section class="card tracker">
-      <h2>
-        <Tooltip
-          text="Activities appearing in at least one student's report for the current Semester."
-          focusable
-          underline
-        >Used</Tooltip>
-      </h2>
-      <ul class="tracker-list">
-        {#each usedActivities as entry (entry.activityId)}
-          <li class="tracker-row">
-            <span class="tracker-title">
-              <span class="category">{entry.categoryName}</span>
-              <span class="tracker-name">{entry.name}</span>
-            </span>
-            <Tooltip
-              text={`Used by ${entry.names.length} ${entry.names.length === 1 ? "student" : "students"}: ${entry.names.join(", ")}.`}
-              focusable
-              underline
-            >
-              <span class="tracker-count">{entry.names.length}</span>
-            </Tooltip>
-            <span class="tracker-kids">{summariseNames(entry.names)}</span>
-          </li>
-        {/each}
-      </ul>
+      <button
+        class="tracker-toggle"
+        type="button"
+        aria-expanded={usedExpanded}
+        onclick={() => (usedExpanded = !usedExpanded)}
+      >
+        <span class="chevron" class:open={usedExpanded} aria-hidden="true">▸</span>
+        <span class="tracker-heading">Used</span>
+        <span class="tracker-summary">
+          · {usedActivities.length}
+          {usedActivities.length === 1 ? "activity" : "activities"}
+        </span>
+      </button>
+      {#if usedExpanded}
+        <ul class="tracker-list">
+          {#each usedActivities as entry (entry.activityId)}
+            <li class="tracker-row">
+              <span class="tracker-title">
+                <span class="category">{entry.categoryName}</span>
+                <span class="tracker-name">{entry.name}</span>
+              </span>
+              <Tooltip
+                text={`Used by ${entry.names.length} ${entry.names.length === 1 ? "student" : "students"}: ${entry.names.join(", ")}.`}
+                focusable
+                underline
+              >
+                <span class="tracker-count">{entry.names.length}</span>
+              </Tooltip>
+              <span class="tracker-kids">{summariseNames(entry.names)}</span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     </section>
   {/if}
 
@@ -231,18 +324,73 @@
       <a class="btn primary" href="/students">Add the first student</a>
     </div>
   {:else}
-    <div class="students">
-      {#each overview.students as student (student.studentId)}
-        <ReportRow
-          {student}
-          {activityUseCounts}
-          bind:activitySort
-          semesterId={overview.semester.id}
-          onchanged={reload}
-        />
-      {/each}
+    <div class="toolbar">
+      <input
+        class="search"
+        type="search"
+        placeholder="Search students"
+        aria-label="Search students"
+        title="Search students (⌘F)"
+        bind:this={searchInput}
+        bind:value={query}
+      />
+      <div class="status-filters" role="group" aria-label="Status filter">
+        <button
+          type="button"
+          class="pill"
+          class:active={statusFilter === "all"}
+          aria-pressed={statusFilter === "all"}
+          onclick={() => (statusFilter = "all")}
+        >
+          All ({statusCounts.all})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          class:active={statusFilter === "not-ready"}
+          aria-pressed={statusFilter === "not-ready"}
+          onclick={() => (statusFilter = "not-ready")}
+        >
+          Not Ready ({statusCounts.notReady})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          class:active={statusFilter === "ready"}
+          aria-pressed={statusFilter === "ready"}
+          onclick={() => (statusFilter = "ready")}
+        >
+          Ready ({statusCounts.ready})
+        </button>
+        <button
+          type="button"
+          class="pill"
+          class:active={statusFilter === "not-done"}
+          aria-pressed={statusFilter === "not-done"}
+          onclick={() => (statusFilter = "not-done")}
+        >
+          Not Done ({statusCounts.notDone})
+        </button>
+      </div>
     </div>
+
+    {#if filteredStudents.length === 0}
+      <div class="empty">No students match your filters.</div>
+    {:else}
+      <div class="students">
+        {#each filteredStudents as student (student.studentId)}
+          <ReportRow
+            {student}
+            {activityUseCounts}
+            bind:activitySort
+            semesterId={overview.semester.id}
+            onchanged={() => reload(false)}
+          />
+        {/each}
+      </div>
+    {/if}
   {/if}
+  </div>
 {/if}
 
 {#if exportOpen}
@@ -283,7 +431,18 @@
         {/each}
       </ul>
 
+      {#if exportError}
+        <p class="banner-error">{exportError}</p>
+      {/if}
+
       <div class="actions">
+        <button
+          type="button"
+          class="btn"
+          onclick={revealExportFolder}
+        >
+          Reveal in Finder
+        </button>
         <button
           type="button"
           class="btn primary"
@@ -336,9 +495,52 @@
 {/if}
 
 <style>
+  .content {
+    transition: opacity var(--motion) var(--ease);
+  }
+
+  .content.reloading {
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
   .tracker {
-    padding: 1rem 1.1rem 1.05rem;
+    padding: 0.75rem 1.1rem;
     margin-bottom: 1.1rem;
+  }
+
+  .tracker-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    width: 100%;
+    background: transparent;
+    border: none;
+    padding: 0.15rem 0;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+  }
+
+  .chevron {
+    color: var(--muted);
+    font-size: 0.75rem;
+    transition: transform var(--motion-fast) var(--ease);
+  }
+
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+
+  .tracker-heading {
+    font-size: 1rem;
+    font-weight: 700;
+  }
+
+  .tracker-summary {
+    font-size: 0.85rem;
+    color: var(--muted);
   }
 
   .tracker-list {
@@ -417,6 +619,52 @@
   .notices p {
     margin: 0 0 0.25rem;
     font-size: 0.85rem;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.9rem;
+  }
+
+  .search {
+    max-width: 280px;
+  }
+
+  .status-filters {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+    padding: 0.32rem 0.65rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition:
+      background var(--motion-fast) var(--ease),
+      border-color var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease);
+  }
+
+  .pill:hover {
+    color: var(--ink);
+    border-color: var(--accent);
+  }
+
+  .pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-dark);
   }
 
   .students {
