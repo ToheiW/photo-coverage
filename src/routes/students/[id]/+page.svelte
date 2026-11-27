@@ -1,6 +1,5 @@
 <script lang="ts">
   import { page } from "$app/state";
-  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { open } from "@tauri-apps/plugin-dialog";
   import {
     api,
@@ -14,6 +13,9 @@
   import Avatar from "$lib/components/Avatar.svelte";
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import Modal from "$lib/components/Modal.svelte";
+  import PhotoLightbox, {
+    type LightboxItem,
+  } from "$lib/components/PhotoLightbox.svelte";
   import PhotoThumb from "$lib/components/PhotoThumb.svelte";
   import StatusNotice from "$lib/components/StatusNotice.svelte";
   import StudentForm from "$lib/components/StudentForm.svelte";
@@ -22,12 +24,12 @@
   let detail = $state<StudentDetail | null>(null);
   let loading = $state(true);
   let error = $state("");
-  let message = $state("");
   let editOpen = $state(false);
   let faceBusy = $state(false);
   let faceNotice = $state("");
   let faceError = $state("");
   let forgetOpen = $state(false);
+  let lightbox = $state<{ items: LightboxItem[]; index: number } | null>(null);
 
   function applyGallery(gallery: ReferenceGallery) {
     if (detail) detail.face = gallery;
@@ -130,9 +132,9 @@
   $effect(() => {
     const id = Number(page.params.id);
     loading = true;
-    message = "";
     faceNotice = "";
     faceError = "";
+    lightbox = null;
     void load(id);
   });
 
@@ -140,17 +142,16 @@
     detail ? detail.history.reduce((sum, entry) => sum + entry.photoCount, 0) : 0,
   );
 
-  async function reveal(photo: Photo) {
-    message = "";
-    if (!photo.exists) {
-      message = "That file has moved or been deleted.";
-      return;
-    }
-    try {
-      await revealItemInDir(photo.path);
-    } catch (cause) {
-      message = errorMessage(cause);
-    }
+  function openLightbox(photos: Photo[], index: number) {
+    lightbox = {
+      items: photos.map((photo) => ({
+        id: photo.id,
+        path: photo.path,
+        fileName: photo.fileName,
+        exists: photo.exists,
+      })),
+      index,
+    };
   }
 </script>
 
@@ -195,10 +196,6 @@
       </button>
     </div>
   </div>
-
-  {#if message}
-    <p class="banner-error">{message}</p>
-  {/if}
 
   <section class="card face-card">
     <header class="face-head">
@@ -343,9 +340,12 @@
 
           {#if entry.photos.length > 0}
             <div class="thumbs">
-              {#each entry.photos as photo (photo.id)}
+              {#each entry.photos as photo, idx (photo.id)}
                 <div class="thumb-slot">
-                  <PhotoThumb {photo} onclick={() => reveal(photo)} />
+                  <PhotoThumb
+                    {photo}
+                    onclick={() => openLightbox(entry.photos, idx)}
+                  />
                 </div>
               {/each}
             </div>
@@ -391,6 +391,14 @@
         </button>
       </div>
     </Modal>
+  {/if}
+
+  {#if lightbox}
+    <PhotoLightbox
+      items={lightbox.items}
+      initialIndex={lightbox.index}
+      onclose={() => (lightbox = null)}
+    />
   {/if}
 {/if}
 

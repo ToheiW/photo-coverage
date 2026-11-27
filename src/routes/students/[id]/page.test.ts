@@ -192,3 +192,79 @@ describe("Student page face-matching notices and errors", () => {
     );
   });
 });
+
+describe("Student page activity history lightbox", () => {
+  it("opens the lightbox stepping through the clicked activity's photos for the student", async () => {
+    const detail = makeStudentDetail();
+    detail.history = [
+      {
+        activityId: 10,
+        activityName: "Clay Workshop",
+        date: "2026-03-10",
+        photoCount: 2,
+        rosterCount: 10,
+        photographedCount: 8,
+        missingStudents: [],
+        photos: [
+          {
+            id: 201,
+            activityId: 10,
+            tagSources: { 7: "manual" },
+            path: "/photos/clay-1.jpg",
+            fileName: "clay-1.jpg",
+            exists: true,
+          },
+          {
+            id: 202,
+            activityId: 10,
+            tagSources: { 7: "manual" },
+            path: "/photos/clay-2.jpg",
+            fileName: "clay-2.jpg",
+            exists: true,
+          },
+        ],
+      },
+      {
+        activityId: 11,
+        activityName: "Garden Walk",
+        date: "2026-03-14",
+        photoCount: 1,
+        rosterCount: 10,
+        photographedCount: 9,
+        missingStudents: [],
+        photos: [
+          {
+            id: 301,
+            activityId: 11,
+            tagSources: { 7: "manual" },
+            path: "/photos/garden-1.jpg",
+            fileName: "garden-1.jpg",
+            exists: true,
+          },
+        ],
+      },
+    ];
+    mocks.getStudentDetail.mockResolvedValue(detail);
+
+    render(StudentPage);
+
+    const secondClayThumb = await screen.findByRole("button", {
+      name: "clay-2.jpg",
+    });
+    await fireEvent.click(secondClayThumb);
+
+    expect(
+      screen.getByRole("dialog", { name: "Photo viewer: clay-2.jpg" }),
+    ).toBeTruthy();
+    expect(screen.getByText("2 of 2")).toBeTruthy();
+    expect(mocks.revealItemInDir).not.toHaveBeenCalled();
+
+    // Stepping backward stays within Clay Workshop's photos
+    await fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(screen.getByText("clay-1.jpg")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

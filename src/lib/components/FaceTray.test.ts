@@ -11,6 +11,12 @@ const rejectFaceMock = vi.fn<
 >();
 const dismissFaceMock = vi.fn<(faceId: number) => Promise<void>>();
 const undoFaceTagsMock = vi.fn<(activityId: number) => Promise<void>>();
+const copyPhotoToClipboardMock = vi.fn<(path: string) => Promise<void>>();
+const revealItemInDirMock = vi.fn<(path: string) => Promise<void>>();
+
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  revealItemInDir: (...args: [string]) => revealItemInDirMock(...args),
+}));
 
 vi.mock("$lib/api", () => ({
   api: {
@@ -19,8 +25,11 @@ vi.mock("$lib/api", () => ({
     rejectFace: (...args: [number, number]) => rejectFaceMock(...args),
     dismissFace: (...args: [number]) => dismissFaceMock(...args),
     undoFaceTags: (...args: [number]) => undoFaceTagsMock(...args),
+    copyPhotoToClipboard: (...args: [string]) =>
+      copyPhotoToClipboardMock(...args),
   },
-  mediaUrl: (path: string) => `preview://localhost/?p=${encodeURIComponent(path)}`,
+  mediaUrl: (path: string) =>
+    `preview://localhost/?p=${encodeURIComponent(path)}`,
   errorMessage: (cause: unknown) =>
     cause instanceof Error ? cause.message : String(cause),
 }));
@@ -75,6 +84,8 @@ beforeEach(() => {
   rejectFaceMock.mockReset().mockResolvedValue(undefined);
   dismissFaceMock.mockReset().mockResolvedValue(undefined);
   undoFaceTagsMock.mockReset().mockResolvedValue(undefined);
+  copyPhotoToClipboardMock.mockReset().mockResolvedValue(undefined);
+  revealItemInDirMock.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -202,5 +213,39 @@ describe("FaceTray", () => {
     expect(rejectFaceMock).not.toHaveBeenCalled();
     expect(dismissFaceMock).not.toHaveBeenCalled();
     expect(undoFaceTagsMock).not.toHaveBeenCalled();
+  });
+
+  it("opens the lightbox with the full photo and candidate face box when clicking the Queue tray preview frame, blocking background shortcuts while open", async () => {
+    render(FaceTray, {
+      activityId: 1,
+      faces: makeFaces(),
+      photos: [makePhoto(10)],
+      onchanged: vi.fn(),
+      onshow: vi.fn(),
+    });
+
+    const previewButton = screen.getByRole("button", {
+      name: "Inspect img-10.jpg",
+    });
+    await fireEvent.click(previewButton);
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Photo viewer: img-10.jpg",
+    });
+    expect(dialog).toBeTruthy();
+
+    const box = dialog.querySelector(".face-box") as HTMLElement | null;
+    expect(box).not.toBeNull();
+    expect(box?.style.left).toBe("10%");
+    expect(box?.style.top).toBe("10%");
+    expect(box?.style.width).toBe("20%");
+    expect(box?.style.height).toBe("20%");
+
+    // Background 1-3 shortcuts do not fire while the lightbox is open
+    await fireEvent.keyDown(window, { key: "1" });
+    expect(acceptFaceMock).not.toHaveBeenCalled();
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

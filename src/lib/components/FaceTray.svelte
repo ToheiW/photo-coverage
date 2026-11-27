@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, mediaUrl, errorMessage, type FaceActivity, type Photo } from "$lib/api";
   import { isTypingTarget } from "$lib/utils";
+  import PhotoLightbox from "./PhotoLightbox.svelte";
   import Tooltip from "./Tooltip.svelte";
 
   let {
@@ -21,6 +22,7 @@
   let message = $state("");
   let dismissArmed = $state(false);
   let undoArmed = $state(false);
+  let lightboxOpen = $state(false);
 
   let current = $derived(faces.queue[0] ?? null);
   let photo = $derived(
@@ -32,6 +34,7 @@
     current?.faceId;
     dismissArmed = false;
     undoArmed = false;
+    lightboxOpen = false;
   });
 
   async function run(work: () => Promise<unknown>) {
@@ -173,13 +176,18 @@
     <div class="review">
       <div class="frame-wrap">
         {#if photo.exists}
-          <div class="frame">
+          <button
+            type="button"
+            class="frame frame-btn"
+            aria-label={`Inspect ${photo.fileName}`}
+            onclick={() => (lightboxOpen = true)}
+          >
             <img src={mediaUrl(photo.path)} alt={photo.fileName} />
             <span
               class="box"
               style={`left:${current.box.x * 100}%;top:${current.box.y * 100}%;width:${current.box.w * 100}%;height:${current.box.h * 100}%`}
             ></span>
-          </div>
+          </button>
         {:else}
           <div class="frame missing">The file has moved.</div>
         {/if}
@@ -256,6 +264,21 @@
   </footer>
 </section>
 
+{#if lightboxOpen && current && photo}
+  <PhotoLightbox
+    items={[
+      {
+        id: photo.id,
+        path: photo.path,
+        fileName: photo.fileName,
+        exists: photo.exists,
+        box: current.box,
+      },
+    ]}
+    onclose={() => (lightboxOpen = false)}
+  />
+{/if}
+
 <style>
   .tray {
     padding: 0.9rem 1.1rem 0.8rem;
@@ -314,6 +337,11 @@
     overflow: hidden;
     border: 1px solid var(--line);
     background: #ece7db;
+  }
+
+  .frame-btn {
+    padding: 0;
+    cursor: pointer;
   }
 
   .frame img {
