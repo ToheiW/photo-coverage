@@ -51,7 +51,7 @@
     loading = false;
   }
 
-  function chosen(activity: ReportActivityPhotos): number {
+  function selectedCount(activity: ReportActivityPhotos): number {
     return activity.photos.filter((photo) => photo.selected).length;
   }
 
@@ -73,11 +73,11 @@
     try {
       if (photo.selected) {
         await api.unselectReportPhoto(student.studentId, photo.id);
-      } else if (chosen(activity) >= 3) {
+      } else if (selectedCount(activity) >= 3) {
         confirmPick = {
           photoId: photo.id,
           activityName: activity.name,
-          count: chosen(activity),
+          count: selectedCount(activity),
         };
         return;
       } else {
@@ -90,7 +90,7 @@
         confirmPick = {
           photoId: photo.id,
           activityName: activity.name,
-          count: chosen(activity),
+          count: selectedCount(activity),
         };
       } else {
         error = message;
@@ -203,8 +203,8 @@
                   ? "Not yet used"
                   : `Already used ${useCount} ${useCount === 1 ? "time" : "times"}`}
               </span>
-              <span class="count" class:low={chosen(activity) === 1}>
-                {chosen(activity)} chosen
+              <span class="count" class:low={selectedCount(activity) === 1}>
+                {selectedCount(activity)} selected
               </span>
               {#if untaggedCount(activity) > 0}
                 <button

@@ -33,16 +33,16 @@ An optional label on an activity, from the fixed set English, IB, and Art. Uncat
 _Avoid_: subject, report type
 
 **Report selection**:
-The photos a student's semester report uses. Choosing the first photo in an activity adds the activity; choosing the last removes it.
-_Avoid_: pick, export set, shortlist
+The set of photos selected for a student's semester report. A photo is selected once it has been added to that student's report.
+_Avoid_: chosen photos, pick, export set, shortlist
 
 **Report activity**:
-One activity in a student's report. A report holds two, from two different categories, and photos are numbered in the activity's pile order.
+An activity with at least one selected photo in a student's report. A report holds two activities from different **Categories**, and photos are numbered in each activity's pile order.
 _Avoid_: item, entry
 
-**Chosen activities**:
-The Reports card that lists, per activity, how many children chose photos from it and who they are.
-_Avoid_: tracker, participation list, activity breakdown
+**Used**:
+The Reports card that lists the semester's activities with at least one selected photo in a report. For each activity it shows how many students use it and who they are.
+_Avoid_: chosen activities, tracker, participation list
 
 **Done**:
 The teacher's sign-off that one student's semester report has been reviewed. It clears by itself whenever that student's selections change.

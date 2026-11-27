@@ -106,7 +106,7 @@
 
   // One entry per activity, counting children rather than photos, so three of
   // Abby's pictures still add a single child to Mirror Face Introduction.
-  let chosenActivities = $derived.by(() => {
+  let usedActivities = $derived.by(() => {
     const byActivity = new Map<
       number,
       { activityId: number; name: string; categoryName: string; names: string[] }
@@ -134,7 +134,7 @@
   });
 
   let activityUseCounts = $derived(
-    new Map(chosenActivities.map(({ activityId, names }) => [activityId, names.length])),
+    new Map(usedActivities.map(({ activityId, names }) => [activityId, names.length])),
   );
 
   function summariseNames(names: string[]) {
@@ -149,7 +149,7 @@
   <div>
     <h1>Reports</h1>
     <p class="muted">
-      {semesters.selected?.name ?? "No semester chosen"} · end-of-semester
+      {semesters.selected?.name ?? "No semester selected"} · end-of-semester
       photo reports
     </p>
   </div>
@@ -177,11 +177,11 @@
 {:else if loading}
   <p class="muted">Loading…</p>
 {:else if overview}
-  {#if chosenActivities.length > 0}
+  {#if usedActivities.length > 0}
     <section class="card tracker">
-      <h2>Chosen activities</h2>
+      <h2>Used</h2>
       <ul class="tracker-list">
-        {#each chosenActivities as entry (entry.activityId)}
+        {#each usedActivities as entry (entry.activityId)}
           <li class="tracker-row" title={entry.names.join(", ")}>
             <span class="tracker-title">
               <span class="category">{entry.categoryName}</span>

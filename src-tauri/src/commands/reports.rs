@@ -211,7 +211,7 @@ pub fn dismiss_report_notices(state: State<'_, Db>) -> CmdResult<()> {
     reports::dismiss_notices(&conn)
 }
 
-/// Copies each chosen photo into a folder per student, named
+/// Copies each selected photo into a folder per student, named
 /// "Student Name Activity Name 1.jpg" in photo-pile order.
 #[tauri::command]
 pub fn export_reports(

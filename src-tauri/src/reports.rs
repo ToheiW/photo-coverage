@@ -1,5 +1,5 @@
 //! The semester Report domain: which activities one student's report holds,
-//! whether it follows the rules, and what happens when a chosen photo leaves
+//! whether it follows the rules, and what happens when a selected photo leaves
 //! its activity. Everything the command layer used to derive from two SQL
 //! queries and three helpers lives behind this module's interface.
 
@@ -160,8 +160,8 @@ impl ReportState {
 }
 
 /// The grouped activity rows behind a report: for every student (or just
-/// `only`), each activity that holds at least one chosen photo, with the
-/// number chosen. The semester overview and the selection guard both read
+/// `only`), each activity that holds at least one selected photo, with the
+/// number selected. The semester overview and the selection guard both read
 /// this one query, so they cannot disagree about which activities a report
 /// holds.
 fn activity_rows(
@@ -443,11 +443,11 @@ fn removal_notice(names: &[String]) -> Option<String> {
     match names.len() {
         0 => None,
         1 => Some(format!(
-            "{}: a photo chosen for their report was removed from its activity.",
+            "{}: a photo selected for their report was removed from its activity.",
             names[0]
         )),
         _ => Some(format!(
-            "{}: photos chosen for their reports were removed from their activities.",
+            "{}: photos selected for their reports were removed from their activities.",
             names.join(", ")
         )),
     }

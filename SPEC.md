@@ -61,13 +61,13 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 ### Report selections
 - A per-student, per-semester selection of photos that already belong to that semester's categorised activities.
 - A student's report holds exactly two activities, from two different categories. A third activity, or a second activity from a category already used, is refused with a message naming the conflict.
-- Photos are chosen from the activity's pile: photos tagged to the student are shown first, with a per-activity toggle that also reveals untagged photos. Choosing a photo in Reports does not change tagging.
-- The first photo chosen in an activity adds it to the report; removing the last one removes the activity. There is no zero-photo report row.
+- Select photos from the activity's pile. Photos tagged to the student are shown first, with a per-activity toggle that also reveals untagged photos. Selecting a photo in Reports leaves its tags intact.
+- Selecting the first photo from an activity adds that activity to the report. Removing its last selected photo removes the activity from the report.
 - Aim for two to three photos per activity. One photo is a warning; a fourth is allowed only after an explicit "more than three" confirmation.
 - Selections are saved immediately, like tagging, so a semester can be built up across sessions.
-- Each student has a Done tick for sign-off. It clears automatically whenever that student's selections change, including when a chosen photo leaves its activity.
-- If a chosen photo is removed from its activity, the selection disappears with it and Reports shows a dismissible notice naming the affected students.
-- Editing an activity's semester carries its selections into the new semester and clears Done for the affected students. Changing its category is refused when it would leave a student with two activities of the same category, or leave a chosen activity uncategorised.
+- Each student has a Done tick for sign-off. It clears automatically whenever that student's selections change, including when a selected photo leaves its activity.
+- If a selected photo is removed from its activity, the selection disappears with it and Reports shows a dismissible notice naming the affected students.
+- Editing an activity's semester carries its selections into the new semester and clears Done for the affected students. Changing its category is refused when it would leave a student with two activities of the same category or leave an activity used in a report uncategorised.
 - A photo may appear in several students' reports.
 - Refusals are product messages shown to the teacher verbatim. A database failure is passed through unchanged rather than dressed up as a rule.
 
@@ -118,11 +118,11 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 
 ### Reports
 - A top-level destination beside Students, covered by ⌘4.
-- Requires a concrete semester; with "All semesters" selected it explains that a semester must be chosen.
-- Above the progress header, a **chosen activities** card lists each activity selected that semester with its category, the number of children who chose it, and their names (first two, then "+N more"). Rows sort by participation, then by activity name; the card is hidden when nothing is selected.
-- Lists every active student alphabetically, including those with nothing chosen yet.
-- Each row collapses: the header shows the student, their Done tick, chosen activity and photo counts, and any warning. Expanding lists the categorised activities where the student has tagged or chosen photos, each with its category and selected count, a "Show untagged" toggle, and the photo grid.
-- Choosing a photo that would break a rule is refused inline with the reason; a fourth photo asks for confirmation first.
+- Requires a concrete semester. With "All semesters" selected it asks the teacher to select a semester.
+- The **Used** card above the progress header lists activities used in that semester's reports with their categories, the number of students who use each activity, and their names (first two, then "+N more"). Rows sort by student count, then by activity name. The card appears once a report uses an activity.
+- Lists every active student alphabetically, including those with no selected photos yet.
+- Each collapsible row shows the student, their Done tick, the activities and photo counts in their report, and any warning. Expanding the row shows the categorised activities where the student has tagged or selected photos, each with its category, the number of photos labelled "selected", a toggle to show untagged photos, and the photo grid.
+- Selecting a photo that would break a rule is refused inline with the reason. A fourth photo asks for confirmation first.
 - The header shows progress: completed students, one-photo warnings, per-category counts, and Done.
 - A dismissible notice lists students whose report photos disappeared when photos left their activities.
 - "Export reports" opens a dialog to choose the student set, then a folder, then shows a summary listing imperfect students first.

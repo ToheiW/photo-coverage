@@ -13,5 +13,9 @@ vite.config.ts.timestamp-*
 /.screenshots
 *.log
 
+# Locally installed agent skills
+/.agents/skills/
+/skills-lock.json
+
 # Face weights are large binaries; see tools/face-eval/models/NOTICE.md
 tools/face-eval/models/*.onnx
