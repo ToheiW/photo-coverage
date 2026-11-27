@@ -14,6 +14,7 @@
   let deleting = $state(false);
   let error = $state("");
   let menu = $state<HTMLElement | null>(null);
+  let trigger = $state<HTMLButtonElement | null>(null);
 
   let migrationName = $state(defaultSemesterName());
 
@@ -123,9 +124,16 @@
     if (!open || !menu) return;
     if (!menu.contains(event.target as Node)) open = false;
   }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (event.key !== "Escape" || !open) return;
+    const hadFocus = menu?.contains(document.activeElement) ?? false;
+    open = false;
+    if (hadFocus) trigger?.focus();
+  }
 </script>
 
-<svelte:window onclick={outside} />
+<svelte:window onclick={outside} {onkeydown} />
 
 <div class="picker" bind:this={menu}>
   <Tooltip
@@ -134,6 +142,7 @@
       : "The selected Semester scopes both Activities and Reports."}
   >
     <button
+      bind:this={trigger}
       type="button"
       class="trigger"
       aria-haspopup="listbox"
@@ -236,7 +245,7 @@
 {/if}
 
 {#if migrationOpen}
-  <Modal title="Name this semester" onclose={() => {}}>
+  <Modal title="Name this semester" dismissible={false} onclose={() => {}}>
     <form onsubmit={assignExisting}>
       <p class="intro">
         Your existing activities need a semester before Reports can use them.
