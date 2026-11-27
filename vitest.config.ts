@@ -6,8 +6,11 @@ export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: {
-      $lib: path.resolve(__dirname, "src/lib"),
-      $app: path.resolve(__dirname, "node_modules/@sveltejs/kit/src/runtime/app"),
+      $lib: path.resolve(import.meta.dirname, "src/lib"),
+      $app: path.resolve(
+        import.meta.dirname,
+        "node_modules/@sveltejs/kit/src/runtime/app",
+      ),
     },
     conditions: ["browser"],
   },

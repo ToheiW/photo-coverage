@@ -228,3 +228,27 @@ describe("ActivityPane Roster links and Add photos picker", () => {
     expect(await screen.findByText(/2 files/)).toBeTruthy();
   });
 });
+
+describe("ActivityPane keyboard shortcuts", () => {
+  it("ignores M while a dialog is open and toggles Only missing once closed", async () => {
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const onlyMissingBtn = await screen.findByRole("button", {
+      name: "Only missing (1)",
+    });
+    expect(onlyMissingBtn.classList.contains("primary")).toBe(false);
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      await fireEvent.keyDown(window, { key: "m" });
+      expect(onlyMissingBtn.classList.contains("primary")).toBe(false);
+    } finally {
+      dialog.remove();
+    }
+
+    await fireEvent.keyDown(window, { key: "m" });
+    expect(onlyMissingBtn.classList.contains("primary")).toBe(true);
+  });
+});

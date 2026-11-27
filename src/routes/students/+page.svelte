@@ -26,7 +26,14 @@
   onMount(reload);
 
   function onkeydown(event: KeyboardEvent) {
-    if (formOpen || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+    if (
+      formOpen ||
+      document.querySelector('[role="dialog"]') ||
+      !event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
       return;
     }
     const key = event.key.toLowerCase();

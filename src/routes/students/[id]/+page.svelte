@@ -7,9 +7,10 @@
     errorMessage,
     type ReferenceGallery,
     type Photo,
+    type Student,
     type StudentDetail,
   } from "$lib/api";
-  import { formatDate } from "$lib/utils";
+  import { formatDate, taggedNames } from "$lib/utils";
   import Avatar from "$lib/components/Avatar.svelte";
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import Modal from "$lib/components/Modal.svelte";
@@ -22,6 +23,7 @@
   import Tooltip from "$lib/components/Tooltip.svelte";
 
   let detail = $state<StudentDetail | null>(null);
+  let students = $state<Student[]>([]);
   let loading = $state(true);
   let error = $state("");
   let editOpen = $state(false);
@@ -116,9 +118,15 @@
 
   async function load(id: number) {
     try {
-      const data = await api.getStudentDetail(id);
+      const [data, allStudents] = await Promise.all([
+        api.getStudentDetail(id),
+        api.listStudents().catch(() => [] as Student[]),
+      ]);
       if (id !== Number(page.params.id)) return;
       detail = data;
+      students = allStudents.some((s) => s.id === data.student.id)
+        ? allStudents
+        : [data.student, ...allStudents];
       error = "";
     } catch (cause) {
       if (id !== Number(page.params.id)) return;
@@ -143,12 +151,15 @@
   );
 
   function openLightbox(photos: Photo[], index: number) {
+    const people =
+      students.length > 0 ? students : detail ? [detail.student] : [];
     lightbox = {
       items: photos.map((photo) => ({
         id: photo.id,
         path: photo.path,
         fileName: photo.fileName,
         exists: photo.exists,
+        taggedNames: taggedNames(photo, people),
       })),
       index,
     };
