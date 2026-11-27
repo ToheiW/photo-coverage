@@ -4,7 +4,12 @@
   let {
     photo,
     onclick,
-  }: { photo: Photo; onclick?: () => void } = $props();
+    onkeydown,
+  }: {
+    photo: Photo;
+    onclick?: () => void;
+    onkeydown?: (event: KeyboardEvent) => void;
+  } = $props();
 
   let failedPath = $state<string | null>(null);
   let loaded = $state(false);
@@ -18,7 +23,7 @@
     <span class="caption">Missing file</span>
   </div>
 {:else}
-  <button class="thumb" type="button" {onclick} title={photo.path}>
+  <button class="thumb" type="button" {onclick} {onkeydown} title={photo.path}>
     <img
       class:loaded
       src={mediaUrl(photo.path)}
