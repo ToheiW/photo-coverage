@@ -65,7 +65,7 @@
   function onkeydown(event: KeyboardEvent) {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (isTypingTarget(event.target)) return;
-    if (editOpen || rosterOpen || deleteOpen) return;
+    if (editOpen || rosterOpen || deleteOpen || document.querySelector('[role="dialog"]')) return;
     if (event.key !== "m" && event.key !== "M") return;
     event.preventDefault();
     activity.onlyMissing = !activity.onlyMissing;

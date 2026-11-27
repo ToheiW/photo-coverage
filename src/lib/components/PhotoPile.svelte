@@ -11,7 +11,7 @@
   import PhotoLightbox, { type LightboxItem } from "./PhotoLightbox.svelte";
   import PhotoThumb from "./PhotoThumb.svelte";
   import Tooltip from "./Tooltip.svelte";
-  import { taggedStudentIds } from "$lib/utils";
+  import { taggedNames, taggedStudentIds } from "$lib/utils";
 
   let {
     photos,
@@ -182,7 +182,7 @@
       path: photo.path,
       fileName: photo.fileName,
       exists: photo.exists,
-      taggedNames: taggedNames(photo),
+      taggedNames: taggedNames(photo, roster),
     })),
   );
   let undo = $state<{
@@ -288,12 +288,6 @@
     } catch (cause) {
       message = errorMessage(cause);
     }
-  }
-
-  function taggedNames(photo: Photo): string[] {
-    return roster
-      .filter((entry) => photo.tagSources[entry.studentId] !== undefined)
-      .map((entry) => entry.name);
   }
 
   async function acceptChip(chip: FaceSuggestion) {
@@ -469,7 +463,7 @@
             <button
               type="button"
               class="tagger-trigger"
-              title={taggedNames(photo).join(", ")}
+              title={taggedNames(photo, roster).join(", ")}
               aria-expanded={openTaggerId === photo.id}
               aria-haspopup="true"
               onclick={(event) => toggleTagger(photo.id, event.currentTarget)}
@@ -477,7 +471,7 @@
               {#if taggedStudentIds(photo).length === 0}
                 <span class="untagged">Untagged</span>
               {:else}
-                {taggedNames(photo).join(", ")}
+                {taggedNames(photo, roster).join(", ")}
               {/if}
             </button>
             {#if openTaggerId === photo.id}

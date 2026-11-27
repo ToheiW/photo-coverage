@@ -95,7 +95,7 @@
     }
     return copy;
   });
-  function coveragePercent(activity: ActivitySummary): number {
+  function coverageBarWidth(activity: ActivitySummary): number {
     if (activity.rosterCount <= 0) return 0;
     return Math.min(
       100,
@@ -187,7 +187,7 @@
       {:else}
         <div class="grid">
           {#each visible as activity (activity.id)}
-            {@const percent = coveragePercent(activity)}
+            {@const barWidth = coverageBarWidth(activity)}
             <a class="card card-link" href={`/activities/${activity.id}`}>
               <div class="cover">
                 {#if activity.picturePath}
@@ -232,11 +232,11 @@
                   class="coverage-bar"
                   role="progressbar"
                   aria-label={`Coverage: ${activity.photographedCount} of ${activity.rosterCount} photographed`}
-                  aria-valuenow={percent}
+                  aria-valuenow={barWidth}
                   aria-valuemin={0}
                   aria-valuemax={100}
                 >
-                  <div style={`width:${percent}%`}></div>
+                  <div style={`width:${barWidth}%`}></div>
                 </div>
               </div>
             </a>

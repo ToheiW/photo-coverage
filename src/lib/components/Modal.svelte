@@ -1,5 +1,11 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import {
+    getFocusable,
+    isTopmostDialog,
+    portal,
+    trapDialogTab,
+  } from "$lib/dialog";
 
   let {
     title,
@@ -15,15 +21,6 @@
     dismissible?: boolean;
   } = $props();
 
-  const FOCUSABLE_SELECTOR = [
-    "a[href]",
-    "button:not([disabled])",
-    "input:not([disabled]):not([type='hidden'])",
-    "select:not([disabled])",
-    "textarea:not([disabled])",
-    "[tabindex]:not([tabindex='-1'])",
-  ].join(", ");
-
   const INPUT_SELECTOR = [
     "input:not([disabled]):not([type='hidden'])",
     "select:not([disabled])",
@@ -32,13 +29,6 @@
 
   let sheet = $state<HTMLElement | null>(null);
   let body = $state<HTMLElement | null>(null);
-
-  function getFocusable(root: HTMLElement | null): HTMLElement[] {
-    if (!root) return [];
-    return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-      (el) => !el.hasAttribute("hidden") && el.closest("[hidden]") === null,
-    );
-  }
 
   function focusInitial() {
     if (!sheet) return;
@@ -56,62 +46,15 @@
     target.focus();
   }
 
-  function isTopmostDialog(): boolean {
-    if (!sheet) return false;
-    const dialogs = document.querySelectorAll('[role="dialog"]');
-    return dialogs[dialogs.length - 1] === sheet;
-  }
-
   function onkeydown(event: KeyboardEvent) {
-    if (!isTopmostDialog()) return;
+    if (!isTopmostDialog(sheet)) return;
 
     if (event.key === "Escape") {
       if (dismissible) onclose();
       return;
     }
 
-    if (event.key !== "Tab" || !sheet) return;
-
-    const focusable = getFocusable(sheet);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      sheet.focus();
-      return;
-    }
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-
-    if (event.shiftKey) {
-      if (active === first || active === sheet || !sheet.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !sheet.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  // The sheet is moved to <body> so a transformed, blurred or clipped ancestor
-  // (the top bar uses backdrop-filter) cannot become the containing block for
-  // the fixed overlay and cut the dialog off.
-  function portal(node: HTMLElement) {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    document.body.appendChild(node);
-    focusInitial();
-    return {
-      destroy() {
-        node.remove();
-        if (previousFocus && previousFocus.isConnected) {
-          previousFocus.focus();
-        }
-      },
-    };
+    trapDialogTab(event, sheet);
   }
 </script>
 
@@ -124,7 +67,7 @@
   onclick={() => {
     if (dismissible) onclose();
   }}
-  use:portal
+  use:portal={focusInitial}
 >
   <div
     class="sheet"

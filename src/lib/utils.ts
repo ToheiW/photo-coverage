@@ -15,6 +15,22 @@ export function taggedStudentIds(photo: Photo): number[] {
   return Object.keys(photo.tagSources).map(Number);
 }
 
+/** Names of the students tagged on a photo, ordered by the provided roster or
+ * student list. */
+export function taggedNames(
+  photo: Photo,
+  people: ReadonlyArray<
+    { id: number; name: string } | { studentId: number; name: string }
+  >,
+): string[] {
+  const ids = new Set(taggedStudentIds(photo));
+  return people
+    .filter((entry) =>
+      ids.has("studentId" in entry ? entry.studentId : entry.id),
+    )
+    .map((entry) => entry.name);
+}
+
 export function formatDate(iso: string): string {
   const [year, month, day] = iso.split("-").map(Number);
   if (!year || !month || !day) return iso;

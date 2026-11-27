@@ -46,7 +46,7 @@ afterEach(() => {
 });
 
 describe("Backups page notices and errors", () => {
-  it("shows an auto-dismissing status notice after saving a Backup", async () => {
+  it("shows an auto-dismissing status notice after creating a Backup snapshot", async () => {
     vi.useFakeTimers();
     mocks.backupNow.mockResolvedValue({
       fileName: "photo-coverage-2026-11-27.db",

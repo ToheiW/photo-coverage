@@ -15,33 +15,21 @@
   import { onDestroy, untrack } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorMessage, mediaUrl } from "$lib/api";
+  import { isTopmostDialog, portal, trapDialogTab } from "$lib/dialog";
 
   let {
     items,
     initialIndex = 0,
     onclose,
-    onreveal,
-    oncopy,
     isSelected,
     ontoggleSelect,
   }: {
     items: LightboxItem[];
     initialIndex?: number;
     onclose: () => void;
-    onreveal?: (item: LightboxItem) => void | Promise<void>;
-    oncopy?: (item: LightboxItem) => void | Promise<void>;
     isSelected?: (item: LightboxItem) => boolean;
     ontoggleSelect?: (item: LightboxItem) => void;
   } = $props();
-
-  const FOCUSABLE_SELECTOR = [
-    "a[href]",
-    "button:not([disabled])",
-    "input:not([disabled]):not([type='hidden'])",
-    "select:not([disabled])",
-    "textarea:not([disabled])",
-    "[tabindex]:not([tabindex='-1'])",
-  ].join(", ");
 
   let index = $state(
     untrack(() =>
@@ -60,15 +48,6 @@
   );
 
   let dialog = $state<HTMLElement | null>(null);
-
-  function getFocusable(root: HTMLElement | null): HTMLElement[] {
-    if (!root) return [];
-    return Array.from(
-      root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-    ).filter(
-      (el) => !el.hasAttribute("hidden") && el.closest("[hidden]") === null,
-    );
-  }
   let copied = $state(false);
   let actionError = $state("");
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,11 +73,7 @@
       return;
     }
     try {
-      if (onreveal) {
-        await onreveal(current);
-      } else {
-        await revealItemInDir(current.path);
-      }
+      await revealItemInDir(current.path);
     } catch (cause) {
       actionError = errorMessage(cause);
     }
@@ -112,11 +87,7 @@
       return;
     }
     try {
-      if (oncopy) {
-        await oncopy(current);
-      } else {
-        await api.copyPhotoToClipboard(current.path);
-      }
+      await api.copyPhotoToClipboard(current.path);
       copied = true;
       if (copiedTimer) clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => {
@@ -126,12 +97,6 @@
     } catch (cause) {
       actionError = errorMessage(cause);
     }
-  }
-
-  function isTopmostDialog(): boolean {
-    if (!dialog) return false;
-    const dialogs = document.querySelectorAll('[role="dialog"]');
-    return dialogs[dialogs.length - 1] === dialog;
   }
 
   function prev() {
@@ -149,7 +114,7 @@
   }
 
   function onkeydown(event: KeyboardEvent) {
-    if (!isTopmostDialog()) return;
+    if (!isTopmostDialog(dialog)) return;
 
     if (event.key === "Escape") {
       event.preventDefault();
@@ -186,52 +151,19 @@
       return;
     }
 
-    if (event.key !== "Tab" || !dialog) return;
-
-    const focusable = getFocusable(dialog);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-
-    if (event.shiftKey) {
-      if (active === first || active === dialog || !dialog.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !dialog.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
-  function portal(node: HTMLElement) {
-    const previousFocus =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    document.body.appendChild(node);
-    dialog?.focus();
-    return {
-      destroy() {
-        node.remove();
-        if (previousFocus && previousFocus.isConnected) {
-          previousFocus.focus();
-        }
-      },
-    };
+    trapDialogTab(event, dialog);
   }
 </script>
 
 <svelte:window {onkeydown} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
-<div class="backdrop" role="presentation" onclick={onclose} use:portal>
+<div
+  class="backdrop"
+  role="presentation"
+  onclick={onclose}
+  use:portal={() => dialog?.focus()}
+>
   <div
     class="lightbox"
     bind:this={dialog}

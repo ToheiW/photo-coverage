@@ -10,6 +10,7 @@ import type { ReferenceGallery, StudentDetail } from "$lib/api";
 
 const mocks = vi.hoisted(() => ({
   getStudentDetail: vi.fn(),
+  listStudents: vi.fn(),
   setFaceConsent: vi.fn(),
   addEnrolmentPhoto: vi.fn(),
   removeFaceReference: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("$lib/api", async () => {
     api: {
       ...actual.api,
       getStudentDetail: mocks.getStudentDetail,
+      listStudents: mocks.listStudents,
       setFaceConsent: mocks.setFaceConsent,
       addEnrolmentPhoto: mocks.addEnrolmentPhoto,
       removeFaceReference: mocks.removeFaceReference,
@@ -74,6 +76,7 @@ function makeStudentDetail(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.listStudents.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -266,5 +269,49 @@ describe("Student page activity history lightbox", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a read-only tagged-students summary in the lightbox footer", async () => {
+    const detail = makeStudentDetail();
+    detail.history = [
+      {
+        activityId: 10,
+        activityName: "Clay Workshop",
+        date: "2026-03-10",
+        photoCount: 1,
+        rosterCount: 10,
+        photographedCount: 8,
+        missingStudents: [],
+        photos: [
+          {
+            id: 201,
+            activityId: 10,
+            tagSources: { 7: "manual", 9: "face" },
+            path: "/photos/clay-1.jpg",
+            fileName: "clay-1.jpg",
+            exists: true,
+          },
+        ],
+      },
+    ];
+    mocks.getStudentDetail.mockResolvedValue(detail);
+    mocks.listStudents.mockResolvedValue([
+      detail.student,
+      { id: 9, name: "Noah Park", active: true, picturePath: null },
+      { id: 12, name: "Liam Chen", active: true, picturePath: null },
+    ]);
+
+    render(StudentPage);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "clay-1.jpg" }),
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: "Photo viewer: clay-1.jpg",
+    });
+    expect(dialog.textContent).toContain("Tagged:");
+    expect(dialog.textContent).toContain("Maya Lin, Noah Park");
+    expect(dialog.textContent).not.toContain("Liam Chen");
   });
 });

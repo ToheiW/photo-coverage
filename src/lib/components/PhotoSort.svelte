@@ -11,7 +11,7 @@
   import PhotoThumb from "./PhotoThumb.svelte";
   import StatusNotice from "./StatusNotice.svelte";
   import Tooltip from "./Tooltip.svelte";
-  import { taggedStudentIds } from "$lib/utils";
+  import { taggedNames, taggedStudentIds } from "$lib/utils";
 
   let { photos, roster }: { photos: Photo[]; roster: RosterEntry[] } = $props();
 
@@ -49,11 +49,6 @@
     }
   });
 
-  function taggedNames(photo: Photo): string[] {
-    const ids = new Set(taggedStudentIds(photo));
-    return roster.filter((entry) => ids.has(entry.studentId)).map((entry) => entry.name);
-  }
-
   let lightboxItems = $derived.by<LightboxItem[]>(() => {
     const active = lightbox;
     if (!active) return [];
@@ -64,7 +59,7 @@
       path: photo.path,
       fileName: photo.fileName,
       exists: photo.exists,
-      taggedNames: taggedNames(photo),
+      taggedNames: taggedNames(photo, roster),
     }));
   });
 

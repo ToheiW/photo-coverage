@@ -266,36 +266,36 @@
 {:else if overview}
   <div class="content" class:reloading aria-busy={reloading ? "true" : undefined}>
     {#if usedActivities.length > 0}
-    <section class="card tracker">
+    <section class="card used">
       <button
-        class="tracker-toggle"
+        class="used-toggle"
         type="button"
         aria-expanded={usedExpanded}
         onclick={() => (usedExpanded = !usedExpanded)}
       >
         <span class="chevron" class:open={usedExpanded} aria-hidden="true">▸</span>
-        <span class="tracker-heading">Used</span>
-        <span class="tracker-summary">
+        <span class="used-heading">Used</span>
+        <span class="used-summary">
           · {usedActivities.length}
           {usedActivities.length === 1 ? "activity" : "activities"}
         </span>
       </button>
       {#if usedExpanded}
-        <ul class="tracker-list">
+        <ul class="used-list">
           {#each usedActivities as entry (entry.activityId)}
-            <li class="tracker-row">
-              <span class="tracker-title">
+            <li class="used-row">
+              <span class="used-title">
                 <span class="category">{entry.categoryName}</span>
-                <span class="tracker-name">{entry.name}</span>
+                <span class="used-name">{entry.name}</span>
               </span>
               <Tooltip
                 text={`Used by ${entry.names.length} ${entry.names.length === 1 ? "student" : "students"}: ${entry.names.join(", ")}.`}
                 focusable
                 underline
               >
-                <span class="tracker-count">{entry.names.length}</span>
+                <span class="used-count">{entry.names.length}</span>
               </Tooltip>
-              <span class="tracker-kids">{summariseNames(entry.names)}</span>
+              <span class="used-kids">{summariseNames(entry.names)}</span>
             </li>
           {/each}
         </ul>
@@ -504,12 +504,12 @@
     pointer-events: none;
   }
 
-  .tracker {
+  .used {
     padding: 0.75rem 1.1rem;
     margin-bottom: 1.1rem;
   }
 
-  .tracker-toggle {
+  .used-toggle {
     display: flex;
     align-items: center;
     gap: 0.45rem;
@@ -533,17 +533,17 @@
     transform: rotate(90deg);
   }
 
-  .tracker-heading {
+  .used-heading {
     font-size: 1rem;
     font-weight: 700;
   }
 
-  .tracker-summary {
+  .used-summary {
     font-size: 0.85rem;
     color: var(--muted);
   }
 
-  .tracker-list {
+  .used-list {
     list-style: none;
     margin: 0.7rem 0 0;
     padding: 0;
@@ -552,14 +552,14 @@
     gap: 0.45rem;
   }
 
-  .tracker-row {
+  .used-row {
     display: flex;
     align-items: center;
     gap: 0.65rem;
     min-width: 0;
   }
 
-  .tracker-title {
+  .used-title {
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -579,7 +579,7 @@
     border-radius: 999px;
   }
 
-  .tracker-name {
+  .used-name {
     font-weight: 600;
     font-size: 0.88rem;
     white-space: nowrap;
@@ -587,7 +587,7 @@
     text-overflow: ellipsis;
   }
 
-  .tracker-count {
+  .used-count {
     flex: none;
     font-size: 0.78rem;
     font-weight: 700;
@@ -597,7 +597,7 @@
     padding: 0.12rem 0.5rem;
   }
 
-  .tracker-kids {
+  .used-kids {
     flex: 1;
     min-width: 0;
     text-align: right;
