@@ -23,12 +23,21 @@
   let loading = $state(true);
   let saving = $state(false);
   let error = $state("");
+  let search = $state("");
 
   let rosterIds = $derived(new Set(roster.map((entry) => entry.studentId)));
 
   let candidates = $derived(
     students.filter((student) => student.active || rosterIds.has(student.id)),
   );
+
+  let filteredCandidates = $derived.by(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return candidates;
+    return candidates.filter((student) =>
+      student.name.toLowerCase().includes(query),
+    );
+  });
 
   onMount(async () => {
     try {
@@ -40,10 +49,26 @@
     }
   });
 
+  let hasActiveCandidates = $derived(
+    candidates.some((student) => student.active),
+  );
+
   function toggle(studentId: number) {
     selected = selected.includes(studentId)
       ? selected.filter((id) => id !== studentId)
       : [...selected, studentId];
+  }
+
+  function selectAllActive() {
+    const next = new Set(selected);
+    for (const student of candidates) {
+      if (student.active) next.add(student.id);
+    }
+    selected = [...next];
+  }
+
+  function clearSelection() {
+    selected = [];
   }
 
   async function save() {
@@ -72,22 +97,55 @@
       No students yet. Add students first, then come back to build the roster.
     </div>
   {:else}
-    <div class="list">
-      {#each candidates as student (student.id)}
-        <label class="item" class:checked={selected.includes(student.id)}>
-          <input
-            type="checkbox"
-            checked={selected.includes(student.id)}
-            onchange={() => toggle(student.id)}
-          />
-          <Avatar name={student.name} picturePath={student.picturePath} size={32} />
-          <span class="name">{student.name}</span>
-          {#if !student.active}
-            <span class="tag">Inactive</span>
-          {/if}
-        </label>
-      {/each}
+    <div class="toolbar">
+      <input
+        type="search"
+        bind:value={search}
+        placeholder="Search students…"
+        aria-label="Search students"
+      />
+      <div class="toolbar-actions">
+        <button
+          type="button"
+          class="btn small"
+          onclick={selectAllActive}
+          disabled={!hasActiveCandidates}
+        >
+          Select all active
+        </button>
+        <button
+          type="button"
+          class="btn small ghost"
+          onclick={clearSelection}
+          disabled={selected.length === 0}
+        >
+          Clear
+        </button>
+      </div>
     </div>
+
+    {#if filteredCandidates.length === 0}
+      <div class="empty no-matches">
+        No students match “{search.trim()}”.
+      </div>
+    {:else}
+      <div class="list">
+        {#each filteredCandidates as student (student.id)}
+          <label class="item" class:checked={selected.includes(student.id)}>
+            <input
+              type="checkbox"
+              checked={selected.includes(student.id)}
+              onchange={() => toggle(student.id)}
+            />
+            <Avatar name={student.name} picturePath={student.picturePath} size={32} />
+            <span class="name">{student.name}</span>
+            {#if !student.active}
+              <span class="tag">Inactive</span>
+            {/if}
+          </label>
+        {/each}
+      </div>
+    {/if}
   {/if}
 
   {#if error}
@@ -113,6 +171,29 @@
 <style>
   .intro {
     margin: 0 0 0.9rem;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.65rem;
+  }
+
+  .toolbar input {
+    flex: 1;
+    min-width: 10rem;
+  }
+
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .no-matches {
+    padding: 1.25rem 1rem;
   }
 
   .list {
