@@ -30,6 +30,7 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ActivitySummary> {
         date: row.get(4)?,
         roster_count: row.get(5)?,
         photographed_count: row.get(6)?,
+        missing_students: Vec::new(),
         semester_id: row.get(7)?,
         semester_name: row.get(8)?,
         category_id: row.get(9)?,
@@ -37,12 +38,18 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ActivitySummary> {
     })
 }
 fn activity_summary(conn: &Connection, activity_id: i64) -> rusqlite::Result<Option<ActivitySummary>> {
-    conn.query_row(
-        &format!("{} WHERE a.id = ?1", summary_sql()),
-        params![activity_id],
-        summary_from_row,
-    )
-    .optional()
+    let mut summary = conn
+        .query_row(
+            &format!("{} WHERE a.id = ?1", summary_sql()),
+            params![activity_id],
+            summary_from_row,
+        )
+        .optional()?;
+    if let Some(ref mut activity) = summary {
+        let mut missing = coverage::missing_students_by_activity(conn, &[activity.id])?;
+        activity.missing_students = missing.remove(&activity.id).unwrap_or_default();
+    }
+    Ok(summary)
 }
 // -------------------------------------------------------------- activities
 
@@ -52,7 +59,7 @@ pub fn list_activities(
     semester_id: Option<i64>,
 ) -> CmdResult<Vec<ActivitySummary>> {
     let conn = lock(&state)?;
-    match semester_id {
+    let mut activities = match semester_id {
         Some(semester_id) => {
             let mut stmt = conn
                 .prepare(&format!(
@@ -63,16 +70,22 @@ pub fn list_activities(
             let rows = stmt
                 .query_map(params![semester_id], summary_from_row)
                 .map_err(sql_err)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
         }
         None => {
             let mut stmt = conn
                 .prepare(&format!("{} ORDER BY a.date DESC, a.id DESC", summary_sql()))
                 .map_err(sql_err)?;
             let rows = stmt.query_map([], summary_from_row).map_err(sql_err)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
         }
+    };
+    let ids: Vec<i64> = activities.iter().map(|a| a.id).collect();
+    let mut missing = coverage::missing_students_by_activity(&conn, &ids).map_err(sql_err)?;
+    for activity in &mut activities {
+        activity.missing_students = missing.remove(&activity.id).unwrap_or_default();
     }
+    Ok(activities)
 }
 
 #[tauri::command]

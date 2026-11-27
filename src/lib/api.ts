@@ -19,6 +19,7 @@ export interface ActivitySummary {
   categoryName: string | null;
   rosterCount: number;
   photographedCount: number;
+  missingStudents: string[];
 }
 
 export interface Semester {
@@ -197,6 +198,7 @@ export interface StudentHistoryEntry {
   photoCount: number;
   rosterCount: number;
   photographedCount: number;
+  missingStudents: string[];
   photos: Photo[];
 }
 

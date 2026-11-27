@@ -36,6 +36,15 @@
     timer = undefined;
   }
 
+  function portal(node: HTMLElement) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
+
   function position() {
     if (!open || !host || !popover) return;
     const trigger = host.getBoundingClientRect();
@@ -165,6 +174,7 @@
       role="tooltip"
       id={id}
       bind:this={popover}
+      use:portal
       style={`left:${left}px;top:${top}px`}
     >
       {text}

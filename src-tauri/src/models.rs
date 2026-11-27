@@ -41,6 +41,7 @@ pub struct ActivitySummary {
     pub category_name: Option<String>,
     pub roster_count: i64,
     pub photographed_count: i64,
+    pub missing_students: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +85,7 @@ pub struct StudentHistoryEntry {
     pub photo_count: i64,
     pub roster_count: i64,
     pub photographed_count: i64,
+    pub missing_students: Vec<String>,
     pub photos: Vec<Photo>,
 }
 

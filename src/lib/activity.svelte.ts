@@ -53,6 +53,14 @@ export class ActivityStore {
     return Math.max(0, this.total - this.photographed);
   }
 
+  get missingStudents(): string[] {
+    return this.detail
+      ? this.detail.roster
+          .filter((row) => !isPhotographed(row.photoCount))
+          .map((row) => row.name)
+      : [];
+  }
+
   get percent(): number {
     return this.total === 0
       ? 0

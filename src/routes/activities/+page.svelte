@@ -127,6 +127,7 @@
             <CoverageBadge
               photographed={activity.photographedCount}
               total={activity.rosterCount}
+              missingStudents={activity.missingStudents}
             />
           </div>
           <p class="muted date">

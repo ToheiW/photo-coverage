@@ -200,6 +200,7 @@
       <CoverageBadge
         photographed={activity.photographed}
         total={activity.total}
+        missingStudents={activity.missingStudents}
       />
     </div>
     <div class="bar" aria-hidden="true">

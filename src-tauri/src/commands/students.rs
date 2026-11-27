@@ -102,7 +102,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
         coverage::count_fragment("a")
     );
     let mut stmt = conn.prepare(&history_sql).map_err(sql_err)?;
-    let entries = stmt
+    let raw_entries = stmt
         .query_map(params![id], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
@@ -113,12 +113,18 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
                 row.get::<_, i64>(5)?,
             ))
         })
+        .map_err(sql_err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sql_err)?;
 
-    let mut history = Vec::new();
-    for entry in entries {
-        let (activity_id, activity_name, date, photo_count, roster_count, photographed_count) =
-            entry.map_err(sql_err)?;
+    let activity_ids: Vec<i64> = raw_entries.iter().map(|entry| entry.0).collect();
+    let mut missing =
+        coverage::missing_students_by_activity(&conn, &activity_ids).map_err(sql_err)?;
+
+    let mut history = Vec::with_capacity(raw_entries.len());
+    for (activity_id, activity_name, date, photo_count, roster_count, photographed_count) in
+        raw_entries
+    {
         let photos = list_photos(&conn, activity_id)
             .map_err(sql_err)?
             .into_iter()
@@ -131,6 +137,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
             photo_count,
             roster_count,
             photographed_count,
+            missing_students: missing.remove(&activity_id).unwrap_or_default(),
             photos,
         });
     }

@@ -314,6 +314,7 @@
               <CoverageBadge
                 photographed={entry.photographedCount}
                 total={entry.rosterCount}
+                missingStudents={entry.missingStudents}
               />
               <span class="count-badge">
                 {entry.photoCount}

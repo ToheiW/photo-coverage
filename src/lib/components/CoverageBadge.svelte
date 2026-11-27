@@ -1,23 +1,50 @@
 <script lang="ts">
-  let { photographed, total }: { photographed: number; total: number } =
-    $props();
+  import Tooltip from "./Tooltip.svelte";
+
+  let {
+    photographed,
+    total,
+    missingStudents = [],
+  }: {
+    photographed: number;
+    total: number;
+    missingStudents?: string[];
+  } = $props();
+
+  const MAX_VISIBLE_NAMES = 8;
 
   let missing = $derived(Math.max(0, total - photographed));
   let state = $derived(total === 0 ? "empty" : missing === 0 ? "done" : "open");
+  let tooltipText = $derived.by(() => {
+    if (state !== "open" || missingStudents.length === 0) return null;
+    if (missingStudents.length <= MAX_VISIBLE_NAMES) {
+      return `Missing: ${missingStudents.join(", ")}`;
+    }
+    const shown = missingStudents.slice(0, MAX_VISIBLE_NAMES).join(", ");
+    const extra = missingStudents.length - MAX_VISIBLE_NAMES;
+    return `Missing: ${shown} +${extra} more`;
+  });
 </script>
 
-<span
-  class="badge {state}"
-  title={`${photographed} of ${total} photographed`}
->
-  {#if state === "empty"}
-    No roster
-  {:else if state === "done"}
-    All photographed
-  {:else}
-    {missing} missing
-  {/if}
-</span>
+{#snippet badge()}
+  <span class="badge {state}">
+    {#if state === "empty"}
+      No roster
+    {:else if state === "done"}
+      All photographed
+    {:else}
+      {missing} missing
+    {/if}
+  </span>
+{/snippet}
+
+{#if tooltipText}
+  <Tooltip text={tooltipText}>
+    {@render badge()}
+  </Tooltip>
+{:else}
+  {@render badge()}
+{/if}
 
 <style>
   .badge {
