@@ -15,6 +15,7 @@
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import Modal from "$lib/components/Modal.svelte";
   import PhotoThumb from "$lib/components/PhotoThumb.svelte";
+  import StatusNotice from "$lib/components/StatusNotice.svelte";
   import StudentForm from "$lib/components/StudentForm.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
 
@@ -24,7 +25,8 @@
   let message = $state("");
   let editOpen = $state(false);
   let faceBusy = $state(false);
-  let faceMessage = $state("");
+  let faceNotice = $state("");
+  let faceError = $state("");
   let forgetOpen = $state(false);
 
   function applyGallery(gallery: ReferenceGallery) {
@@ -34,15 +36,16 @@
   async function toggleConsent() {
     if (!detail || faceBusy) return;
     faceBusy = true;
-    faceMessage = "";
+    faceNotice = "";
+    faceError = "";
     try {
       const enabled = !detail.face.consent;
       applyGallery(await api.setFaceConsent(detail.student.id, enabled));
-      faceMessage = enabled
+      faceNotice = enabled
         ? "Face matching is on. Photos will be re-checked as activities open."
         : "Face data for this child has been removed.";
     } catch (cause) {
-      faceMessage = errorMessage(cause);
+      faceError = errorMessage(cause);
     } finally {
       faceBusy = false;
     }
@@ -62,16 +65,17 @@
     });
     if (typeof picked !== "string") return;
     faceBusy = true;
-    faceMessage = "";
+    faceNotice = "";
+    faceError = "";
     try {
       const before = detail.face.referenceCount;
       applyGallery(await api.addEnrolmentPhoto(detail.student.id, picked));
-      faceMessage =
+      faceNotice =
         detail.face.referenceCount > before
           ? "Added a reference photo. Photos will be re-checked as activities open."
           : "That face is already one of the references.";
     } catch (cause) {
-      faceMessage = errorMessage(cause);
+      faceError = errorMessage(cause);
     } finally {
       faceBusy = false;
     }
@@ -80,11 +84,12 @@
   async function removeReference(faceId: number) {
     if (!detail || faceBusy) return;
     faceBusy = true;
-    faceMessage = "";
+    faceNotice = "";
+    faceError = "";
     try {
       applyGallery(await api.removeFaceReference(detail.student.id, faceId));
     } catch (cause) {
-      faceMessage = errorMessage(cause);
+      faceError = errorMessage(cause);
     } finally {
       faceBusy = false;
     }
@@ -93,13 +98,15 @@
   async function forgetFaceData() {
     if (!detail) return;
     faceBusy = true;
-    faceMessage = "";
+    faceNotice = "";
+    faceError = "";
     try {
       applyGallery(await api.forgetFaceData(detail.student.id));
       forgetOpen = false;
-      faceMessage = "Face data for this child has been removed.";
+      faceNotice = "Face data for this child has been removed.";
     } catch (cause) {
-      faceMessage = errorMessage(cause);
+      forgetOpen = false;
+      faceError = errorMessage(cause);
     } finally {
       faceBusy = false;
     }
@@ -123,6 +130,9 @@
   $effect(() => {
     const id = Number(page.params.id);
     loading = true;
+    message = "";
+    faceNotice = "";
+    faceError = "";
     void load(id);
   });
 
@@ -211,8 +221,16 @@
       </label>
     </header>
 
-    {#if faceMessage}
-      <p class="face-message">{faceMessage}</p>
+    {#if faceError}
+      <p class="banner-error face-banner" role="alert">{faceError}</p>
+    {/if}
+    {#if faceNotice}
+      <div class="face-banner">
+        <StatusNotice
+          message={faceNotice}
+          ondismiss={() => (faceNotice = "")}
+        />
+      </div>
     {/if}
 
     {#if detail.face.consent}
@@ -455,10 +473,12 @@
     color: var(--accent-dark);
   }
 
-  .face-message {
+  .face-banner {
     margin: 0.6rem 0 0;
-    font-size: 0.8rem;
-    color: var(--accent-dark);
+  }
+
+  .face-banner :global(.status-notice) {
+    margin: 0;
   }
 
   .face-body {

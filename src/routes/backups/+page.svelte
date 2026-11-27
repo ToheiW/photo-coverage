@@ -4,6 +4,7 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorMessage, type BackupInfo } from "$lib/api";
   import Modal from "$lib/components/Modal.svelte";
+  import StatusNotice from "$lib/components/StatusNotice.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
 
   let dir = $state("");
@@ -112,9 +113,7 @@
 {#if error}
   <p class="banner-error">{error}</p>
 {/if}
-{#if notice}
-  <p class="banner-notice">{notice}</p>
-{/if}
+<StatusNotice message={notice} ondismiss={() => (notice = "")} />
 
 {#if dir}
   <p class="folder muted">{dir}</p>

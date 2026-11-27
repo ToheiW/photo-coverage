@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: {
     alias: {
       $lib: path.resolve(__dirname, "src/lib"),
+      $app: path.resolve(__dirname, "node_modules/@sveltejs/kit/src/runtime/app"),
     },
     conditions: ["browser"],
   },
