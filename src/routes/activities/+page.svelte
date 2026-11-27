@@ -7,13 +7,23 @@
 
   let activities = $state<ActivitySummary[]>([]);
   let loading = $state(true);
+  let reloading = $state(false);
   let error = $state("");
+  let query = $state("");
+  let categoryFilter = $state<"all" | "English" | "IB" | "Art" | "none">("all");
   let sort = $state<"date" | "name" | "missing">("date");
   let formOpen = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
+  let hasLoaded = false;
   let requestId = 0;
 
   async function reload() {
     const mine = ++requestId;
+    if (hasLoaded) {
+      reloading = true;
+    } else {
+      loading = true;
+    }
     try {
       const rows = await api.listActivities(semesters.selectedId);
       if (mine !== requestId) return;
@@ -23,26 +33,56 @@
       if (mine !== requestId) return;
       error = errorMessage(cause);
     } finally {
-      if (mine === requestId) loading = false;
+      if (mine === requestId) {
+        hasLoaded = true;
+        loading = false;
+        reloading = false;
+      }
     }
   }
 
   $effect(() => {
     if (!semesters.loaded) return;
     void semesters.selectedId;
-    loading = true;
     void reload();
   });
 
   function onkeydown(event: KeyboardEvent) {
-    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-    if (event.key.toLowerCase() !== "n" || formOpen) return;
-    event.preventDefault();
-    formOpen = true;
+    if (
+      formOpen ||
+      document.querySelector('[role="dialog"]') ||
+      !event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "n") {
+      event.preventDefault();
+      formOpen = true;
+    } else if (key === "f") {
+      event.preventDefault();
+      searchInput?.focus();
+      searchInput?.select();
+    }
   }
 
-  let sorted = $derived.by(() => {
-    const copy = [...activities];
+  let visible = $derived.by(() => {
+    const needle = query.trim().toLowerCase();
+    const copy = activities.filter((a) => {
+      if (categoryFilter === "none") {
+        if (a.categoryId !== null || a.categoryName !== null) return false;
+      } else if (categoryFilter !== "all") {
+        if (a.categoryName !== categoryFilter) return false;
+      }
+      if (!needle) return true;
+      return (
+        a.name.toLowerCase().includes(needle) ||
+        (a.description?.toLowerCase().includes(needle) ?? false)
+      );
+    });
     if (sort === "name") {
       copy.sort((a, b) => a.name.localeCompare(b.name));
     } else if (sort === "missing") {
@@ -55,6 +95,16 @@
     }
     return copy;
   });
+  function coveragePercent(activity: ActivitySummary): number {
+    if (activity.rosterCount <= 0) return 0;
+    return Math.min(
+      100,
+      Math.max(
+        0,
+        Math.round((activity.photographedCount / activity.rosterCount) * 100),
+      ),
+    );
+  }
 </script>
 
 <svelte:window {onkeydown} />
@@ -71,14 +121,6 @@
     </p>
   </div>
   <div class="actions">
-    <label class="sort">
-      <span class="muted">Sort</span>
-      <select bind:value={sort}>
-        <option value="date">Date (newest first)</option>
-        <option value="name">Name (A–Z)</option>
-        <option value="missing">Most missing students</option>
-      </select>
-    </label>
     <button
       class="btn primary"
       type="button"
@@ -96,61 +138,112 @@
 
 {#if loading}
   <p class="muted">Loading…</p>
-{:else if activities.length === 0}
-  <div class="empty">
-    <p>
-      No activities in {semesters.selected?.name ?? "any semester"} yet.
-    </p>
-    <button class="btn primary" type="button" onclick={() => (formOpen = true)}>
-      Create the first activity
-    </button>
-  </div>
 {:else}
-  <div class="grid">
-    {#each sorted as activity (activity.id)}
-      <a class="card card-link" href={`/activities/${activity.id}`}>
-        <div class="cover">
-          {#if activity.picturePath}
-            <img
-              src={mediaUrl(activity.picturePath)}
-              alt=""
-              onerror={(event) =>
-                ((event.currentTarget as HTMLImageElement).style.display = "none")}
-            />
-          {:else}
-            <span class="glyph" aria-hidden="true">◉</span>
-          {/if}
+  <div class="content" class:reloading aria-busy={reloading ? "true" : undefined}>
+    {#if activities.length === 0}
+      <div class="empty">
+        <p>
+          No activities in {semesters.selected?.name ?? "any semester"} yet.
+        </p>
+        <button class="btn primary" type="button" onclick={() => (formOpen = true)}>
+          Create the first activity
+        </button>
+      </div>
+    {:else}
+      <div class="toolbar">
+        <input
+          class="search"
+          type="search"
+          placeholder="Search activities"
+          aria-label="Search activities"
+          title="Search activities (⌘F)"
+          bind:this={searchInput}
+          bind:value={query}
+        />
+        <div class="controls">
+          <label class="control">
+            <span class="muted">Category</span>
+            <select bind:value={categoryFilter}>
+              <option value="all">All</option>
+              <option value="English">English</option>
+              <option value="IB">IB</option>
+              <option value="Art">Art</option>
+              <option value="none">No report category</option>
+            </select>
+          </label>
+          <label class="control">
+            <span class="muted">Sort</span>
+            <select bind:value={sort}>
+              <option value="date">Date (newest first)</option>
+              <option value="name">Name (A–Z)</option>
+              <option value="missing">Most missing students</option>
+            </select>
+          </label>
         </div>
-        <div class="body">
-          <div class="title-row">
-            <h2>{activity.name}</h2>
-            <CoverageBadge
-              photographed={activity.photographedCount}
-              total={activity.rosterCount}
-              missingStudents={activity.missingStudents}
-            />
-          </div>
-          <p class="muted date">
-            {formatDate(activity.date)}
-            {#if activity.semesterName}
-              · {activity.semesterName}
-            {/if}
-            {#if activity.categoryName}
-              · {activity.categoryName}
-            {:else}
-              · No report category
-            {/if}
-          </p>
-          {#if activity.description}
-            <p class="desc">{activity.description}</p>
-          {/if}
-          <p class="coverage">
-            <strong>{activity.photographedCount}</strong> of {activity.rosterCount}
-            photographed
-          </p>
+      </div>
+
+      {#if visible.length === 0}
+        <div class="empty">No activities match your filters.</div>
+      {:else}
+        <div class="grid">
+          {#each visible as activity (activity.id)}
+            {@const percent = coveragePercent(activity)}
+            <a class="card card-link" href={`/activities/${activity.id}`}>
+              <div class="cover">
+                {#if activity.picturePath}
+                  <img
+                    src={mediaUrl(activity.picturePath)}
+                    alt=""
+                    onerror={(event) =>
+                      ((event.currentTarget as HTMLImageElement).style.display = "none")}
+                  />
+                {:else}
+                  <span class="glyph" aria-hidden="true">◉</span>
+                {/if}
+              </div>
+              <div class="body">
+                <div class="title-row">
+                  <h2>{activity.name}</h2>
+                  <CoverageBadge
+                    photographed={activity.photographedCount}
+                    total={activity.rosterCount}
+                    missingStudents={activity.missingStudents}
+                  />
+                </div>
+                <p class="muted date">
+                  {formatDate(activity.date)}
+                  {#if activity.semesterName}
+                    · {activity.semesterName}
+                  {/if}
+                  {#if activity.categoryName}
+                    · {activity.categoryName}
+                  {:else}
+                    · No report category
+                  {/if}
+                </p>
+                {#if activity.description}
+                  <p class="desc">{activity.description}</p>
+                {/if}
+                <p class="coverage">
+                  <strong>{activity.photographedCount}</strong> of {activity.rosterCount}
+                  photographed
+                </p>
+                <div
+                  class="coverage-bar"
+                  role="progressbar"
+                  aria-label={`Coverage: ${activity.photographedCount} of ${activity.rosterCount} photographed`}
+                  aria-valuenow={percent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div style={`width:${percent}%`}></div>
+                </div>
+              </div>
+            </a>
+          {/each}
         </div>
-      </a>
-    {/each}
+      {/if}
+    {/if}
   </div>
 {/if}
 
@@ -173,20 +266,49 @@
     flex-wrap: wrap;
   }
 
-  .sort {
+  .content {
+    transition: opacity var(--motion) var(--ease);
+  }
+
+  .content.reloading {
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+  }
+
+  .search {
+    max-width: 320px;
+  }
+
+  .controls {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-left: auto;
+  }
+
+  .control {
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
   }
 
-  .sort span {
+  .control span {
     font-size: 0.72rem;
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
   }
 
-  .sort select {
+  .control select {
     width: auto;
     padding: 0.42rem 0.6rem;
     font-size: 0.85rem;
@@ -276,5 +398,20 @@
 
   .coverage strong {
     color: var(--ink);
+  }
+
+  .coverage-bar {
+    margin-top: 0.35rem;
+    height: 6px;
+    border-radius: 999px;
+    background: #ece7db;
+    overflow: hidden;
+  }
+
+  .coverage-bar > div {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 200ms var(--ease);
   }
 </style>
