@@ -1,4 +1,14 @@
+<script module lang="ts">
+  export type ReportActivitySort =
+    | "least-used"
+    | "newest"
+    | "oldest"
+    | "name"
+    | "photos";
+</script>
+
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     api,
     mediaUrl,
@@ -13,11 +23,13 @@
     student,
     semesterId,
     activityUseCounts,
+    activitySort = $bindable(),
     onchanged,
   }: {
     student: ReportStudent;
     semesterId: number;
     activityUseCounts: ReadonlyMap<number, number>;
+    activitySort: ReportActivitySort;
     onchanged: () => Promise<void>;
   } = $props();
 
@@ -55,16 +67,68 @@
     return activity.photos.filter((photo) => photo.selected).length;
   }
 
+  function visibleByDefault(photo: ReportPhoto): boolean {
+    return photo.tagged || photo.selected;
+  }
+
   function visible(activity: ReportActivityPhotos): ReportPhoto[] {
-    const all = showUntagged[activity.activityId];
-    return activity.photos.filter(
-      (photo) => photo.tagged || photo.selected || all,
-    );
+    return showUntagged[activity.activityId]
+      ? activity.photos
+      : activity.photos.filter(visibleByDefault);
   }
 
   function untaggedCount(activity: ReportActivityPhotos): number {
     return activity.photos.filter((photo) => !photo.tagged).length;
   }
+
+  function useCountFor(activityId: number): number {
+    return activityUseCounts.get(activityId) ?? 0;
+  }
+
+  // Keep the order stable during photo selection. Snapshot it on open or sort change.
+  let activityPositions = $derived.by(() => {
+    const sort = activitySort;
+    if (!expanded || loading) return new Map<number, number>();
+
+    return untrack(() => {
+      const ranked = activities.map((activity) => ({
+        activity,
+        useCount: useCountFor(activity.activityId),
+        photoCount:
+          sort === "photos" ? activity.photos.filter(visibleByDefault).length : 0,
+      }));
+
+      ranked.sort((a, b) => {
+        const newestFirst = b.activity.date.localeCompare(a.activity.date);
+        const tieBreak = newestFirst || b.activity.activityId - a.activity.activityId;
+        switch (sort) {
+          case "least-used":
+            return a.useCount - b.useCount || tieBreak;
+          case "newest":
+            return tieBreak;
+          case "oldest":
+            return -newestFirst || tieBreak;
+          case "name":
+            return a.activity.name.localeCompare(b.activity.name) || tieBreak;
+          case "photos":
+            return b.photoCount - a.photoCount || tieBreak;
+        }
+      });
+
+      return new Map(
+        ranked.map(({ activity }, position) => [activity.activityId, position]),
+      );
+    });
+  });
+
+  let sortedActivities = $derived.by(() => {
+    const positions = activityPositions;
+    return [...activities].sort((a, b) => {
+      const aPosition = positions.get(a.activityId) ?? positions.size;
+      const bPosition = positions.get(b.activityId) ?? positions.size;
+      return aPosition - bPosition;
+    });
+  });
 
   async function pick(activity: ReportActivityPhotos, photo: ReportPhoto) {
     if (busyPhoto !== null) return;
@@ -184,6 +248,17 @@
         <p class="banner-error">{error}</p>
       {/if}
 
+      <label class="sort">
+        <span>Sort by</span>
+        <select bind:value={activitySort}>
+          <option value="least-used">Least used</option>
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="name">Name A–Z</option>
+          <option value="photos">Most photos available</option>
+        </select>
+      </label>
+
       {#if loading}
         <p class="muted">Loading photos…</p>
       {:else if activities.length === 0}
@@ -192,8 +267,8 @@
           Tag photos on an activity first.
         </p>
       {:else}
-        {#each activities as activity (activity.activityId)}
-          {@const useCount = activityUseCounts.get(activity.activityId) ?? 0}
+        {#each sortedActivities as activity (activity.activityId)}
+          {@const useCount = useCountFor(activity.activityId)}
           <div class="activity">
             <div class="activity-head">
               <span class="category">{activity.categoryName}</span>
@@ -403,6 +478,22 @@
     flex-direction: column;
     gap: 0.9rem;
     background: var(--surface-2);
+  }
+
+  .sort {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+
+  .sort select {
+    width: auto;
+    max-width: 100%;
+    padding: 0.42rem 0.6rem;
+    color: var(--ink);
   }
 
   .activity-head {

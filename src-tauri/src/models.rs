@@ -159,6 +159,7 @@ pub struct ReportPhoto {
 pub struct ReportActivityPhotos {
     pub activity_id: i64,
     pub name: String,
+    pub date: String,
     pub category_id: i64,
     pub category_name: String,
     pub photos: Vec<ReportPhoto>,

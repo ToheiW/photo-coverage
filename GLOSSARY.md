@@ -41,7 +41,7 @@ An activity with at least one selected photo in a student's report. A report hol
 _Avoid_: item, entry
 
 **Used**:
-The Reports card that lists the semester's activities with at least one selected photo in a report. For each activity it shows how many students use it and who they are.
+The Reports card that lists activities with at least one use in the current **Semester** and names the students who use each activity. Each active student contributes one use when the activity is a **Report activity** in their report.
 _Avoid_: chosen activities, tracker, participation list
 
 **Done**:

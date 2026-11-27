@@ -84,6 +84,7 @@ export interface ReportPhoto {
 export interface ReportActivityPhotos {
   activityId: number;
   name: string;
+  date: string;
   categoryId: number;
   categoryName: string;
   photos: ReportPhoto[];

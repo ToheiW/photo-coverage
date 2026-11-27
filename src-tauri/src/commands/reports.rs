@@ -97,10 +97,10 @@ pub fn list_report_photos(
     semester_id: i64,
 ) -> CmdResult<Vec<ReportActivityPhotos>> {
     let conn = lock(&state)?;
-    let activities: Vec<(i64, String, i64, String)> = {
+    let mut activities = {
         let mut stmt = conn
             .prepare(
-                "SELECT a.id, a.name, a.category_id, c.name
+                "SELECT a.id, a.name, a.date, a.category_id, c.name
                  FROM activities a
                  JOIN categories c ON c.id = a.category_id
                  WHERE a.semester_id = ?2
@@ -115,14 +115,21 @@ pub fn list_report_photos(
             .map_err(sql_err)?;
         let rows = stmt
             .query_map(params![student_id, semester_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok(ReportActivityPhotos {
+                    activity_id: row.get(0)?,
+                    name: row.get(1)?,
+                    date: row.get(2)?,
+                    category_id: row.get(3)?,
+                    category_name: row.get(4)?,
+                    photos: Vec::new(),
+                })
             })
             .map_err(sql_err)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_err)?
     };
 
-    let mut result = Vec::new();
-    for (activity_id, name, category_id, category_name) in activities {
+    for activity in &mut activities {
         let mut stmt = conn
             .prepare(
                 "SELECT p.id, p.path,
@@ -135,8 +142,8 @@ pub fn list_report_photos(
                  ORDER BY p.id DESC",
             )
             .map_err(sql_err)?;
-        let photos = stmt
-            .query_map(params![student_id, activity_id], |row| {
+        activity.photos = stmt
+            .query_map(params![student_id, activity.activity_id], |row| {
                 let path: String = row.get(1)?;
                 let full = Path::new(&path);
                 Ok(ReportPhoto {
@@ -154,16 +161,8 @@ pub fn list_report_photos(
             .map_err(sql_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql_err)?;
-
-        result.push(ReportActivityPhotos {
-            activity_id,
-            name,
-            category_id,
-            category_name,
-            photos,
-        });
     }
-    Ok(result)
+    Ok(activities)
 }
 
 #[tauri::command]

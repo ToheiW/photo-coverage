@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import Modal from "$lib/components/Modal.svelte";
-  import ReportRow from "$lib/components/ReportRow.svelte";
+  import ReportRow, { type ReportActivitySort } from "$lib/components/ReportRow.svelte";
   import {
     api,
     errorMessage,
@@ -14,6 +14,7 @@
   let notices = $state<string[]>([]);
   let loading = $state(true);
   let error = $state("");
+  let activitySort = $state<ReportActivitySort>("least-used");
   let requestId = 0;
 
   let exportOpen = $state(false);
@@ -245,6 +246,7 @@
         <ReportRow
           {student}
           {activityUseCounts}
+          bind:activitySort
           semesterId={overview.semester.id}
           onchanged={reload}
         />
