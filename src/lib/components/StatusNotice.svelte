@@ -1,14 +1,18 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
+
   const DEFAULT_DURATION_MS = 5000;
 
   let {
     message,
     ondismiss,
     duration = DEFAULT_DURATION_MS,
+    actions,
   }: {
     message: string;
     ondismiss: () => void;
     duration?: number;
+    actions?: Snippet;
   } = $props();
 
   $effect(() => {
@@ -23,14 +27,19 @@
 {#if message}
   <div class="banner-notice status-notice" role="status" aria-live="polite">
     <span class="status-notice-text">{message}</span>
-    <button
-      type="button"
-      class="status-notice-close"
-      aria-label="Dismiss notice"
-      onclick={ondismiss}
-    >
-      ✕
-    </button>
+    <span class="status-notice-controls">
+      {#if actions}
+        {@render actions()}
+      {/if}
+      <button
+        type="button"
+        class="status-notice-close"
+        aria-label="Dismiss notice"
+        onclick={ondismiss}
+      >
+        ✕
+      </button>
+    </span>
   </div>
 {/if}
 
@@ -45,6 +54,13 @@
 
   .status-notice-text {
     min-width: 0;
+  }
+
+  .status-notice-controls {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
   }
 
   .status-notice-close {
