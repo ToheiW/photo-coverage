@@ -4,11 +4,14 @@
   import { page } from "$app/state";
   import { onMount, type Snippet } from "svelte";
   import SemesterMenu from "$lib/components/SemesterMenu.svelte";
+  import KeyboardShortcutsModal from "$lib/components/KeyboardShortcutsModal.svelte";
   import { semesters } from "$lib/semesters.svelte";
+  import { isTypingTarget } from "$lib/utils";
 
   let { children }: { children: Snippet } = $props();
 
   let path = $derived(page.url.pathname);
+  let shortcutsOpen = $state(false);
 
   const destinations: Record<string, string> = {
     "1": "/activities",
@@ -22,9 +25,22 @@
   });
 
   function onkeydown(event: KeyboardEvent) {
-    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     // A dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"]')) return;
+
+    if (
+      event.key === "?" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !isTypingTarget(event.target)
+    ) {
+      event.preventDefault();
+      shortcutsOpen = true;
+      return;
+    }
+
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
     const destination = destinations[event.key];
     if (!destination) return;
     event.preventDefault();
@@ -54,13 +70,28 @@
         Backups
       </a>
     </nav>
-    <SemesterMenu />
+    <div class="right-controls">
+      <SemesterMenu />
+      <button
+        type="button"
+        class="help-btn"
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts (?)"
+        onclick={() => (shortcutsOpen = true)}
+      >
+        ?
+      </button>
+    </div>
   </div>
 </header>
 
 <main class="container">
   {@render children()}
 </main>
+
+{#if shortcutsOpen}
+  <KeyboardShortcutsModal onclose={() => (shortcutsOpen = false)} />
+{/if}
 
 <style>
   .topbar {
@@ -118,5 +149,37 @@
   nav a.active {
     color: var(--accent-dark);
     background: var(--accent-soft);
+  }
+
+  .right-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .help-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.85rem;
+    height: 1.85rem;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      background var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease),
+      border-color var(--motion-fast) var(--ease);
+  }
+
+  .help-btn:hover {
+    color: var(--ink);
+    border-color: #cfc9ba;
+    background: var(--surface-2);
   }
 </style>
