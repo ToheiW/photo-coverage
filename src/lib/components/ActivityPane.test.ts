@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   setLastActivityId: vi.fn(),
   applyTagCounts: vi.fn(),
   exportCoverage: vi.fn(),
+  addPhotos: vi.fn(),
+  startFaceAnalysis: vi.fn(),
   saveDialog: vi.fn(),
+  openDialog: vi.fn(),
   goto: vi.fn(),
   revealItemInDir: vi.fn(),
 }));
@@ -18,7 +21,7 @@ vi.mock("$app/navigation", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   save: mocks.saveDialog,
-  open: vi.fn(),
+  open: mocks.openDialog,
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -39,6 +42,8 @@ vi.mock("$lib/api", async () => {
       setLastActivityId: mocks.setLastActivityId,
       applyTagCounts: mocks.applyTagCounts,
       exportCoverage: mocks.exportCoverage,
+      addPhotos: mocks.addPhotos,
+      startFaceAnalysis: mocks.startFaceAnalysis,
     },
   };
 });
@@ -158,5 +163,68 @@ describe("ActivityPane status notices and errors", () => {
 
     await vi.advanceTimersByTimeAsync(10000);
     expect(screen.getByText("Permission denied")).toBeTruthy();
+  });
+});
+
+describe("ActivityPane Roster links and Add photos picker", () => {
+  it("links student names in the Roster to each student's detail page", async () => {
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const studentLink = await screen.findByRole("link", { name: "Maya Lin" });
+    expect(studentLink.getAttribute("href")).toBe("/students/7");
+  });
+
+  it("opens a multi-file image picker from Add photos… and adds the chosen files", async () => {
+    const detail = makeActivityDetail();
+    detail.faces.job.consentedChildren = 1;
+    mocks.getActivity.mockResolvedValue(detail);
+    mocks.openDialog.mockResolvedValue(["/photos/a.jpg", "/photos/b.png"]);
+    mocks.addPhotos.mockResolvedValue([
+      {
+        id: 201,
+        activityId: 1,
+        tagSources: {},
+        path: "/photos/a.jpg",
+        fileName: "a.jpg",
+        exists: true,
+      },
+      {
+        id: 202,
+        activityId: 1,
+        tagSources: {},
+        path: "/photos/b.png",
+        fileName: "b.png",
+        exists: true,
+      },
+    ]);
+    mocks.startFaceAnalysis.mockResolvedValue({
+      ...detail.faces.job,
+      status: "done",
+      analysed: 2,
+      total: 2,
+    });
+
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const addBtn = await screen.findByRole("button", { name: "Add photos…" });
+    await fireEvent.click(addBtn);
+
+    expect(mocks.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({
+        multiple: true,
+        filters: [
+          expect.objectContaining({
+            name: "Images",
+            extensions: expect.arrayContaining(["jpg", "jpeg", "png"]),
+          }),
+        ],
+      }),
+    );
+    expect(mocks.addPhotos).toHaveBeenCalledWith(1, [
+      "/photos/a.jpg",
+      "/photos/b.png",
+    ]);
+    expect(mocks.startFaceAnalysis).toHaveBeenCalledWith(1);
+    expect(await screen.findByText(/2 files/)).toBeTruthy();
   });
 });

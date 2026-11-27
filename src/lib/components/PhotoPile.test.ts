@@ -4,12 +4,14 @@ import {
   render,
   screen,
 } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Photo, RosterEntry } from "$lib/api";
+import type { FaceSuggestion, Photo, RosterEntry } from "$lib/api";
 
 const mocks = vi.hoisted(() => ({
   revealItemInDir: vi.fn(),
   copyPhotoToClipboard: vi.fn(),
+  setPhotoTags: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -23,6 +25,7 @@ vi.mock("$lib/api", async () => {
     api: {
       ...actual.api,
       copyPhotoToClipboard: mocks.copyPhotoToClipboard,
+      setPhotoTags: mocks.setPhotoTags,
     },
   };
 });
@@ -102,5 +105,303 @@ describe("PhotoPile lightbox integration", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("PhotoPile filters and Queue tray coordination", () => {
+  it("shows All and Untagged with live counts, hides contextual pills when zero, filters the pile, and scopes lightbox stepping to visible photos", async () => {
+    const pile: Photo[] = [
+      {
+        id: 101,
+        activityId: 5,
+        tagSources: { 1: "manual" },
+        path: "/photos/tagged.jpg",
+        fileName: "tagged.jpg",
+        exists: true,
+      },
+      {
+        id: 102,
+        activityId: 5,
+        tagSources: {},
+        path: "/photos/untagged.jpg",
+        fileName: "untagged.jpg",
+        exists: true,
+      },
+    ];
+
+    render(PhotoPile, {
+      photos: pile,
+      roster,
+      suggestions: [],
+      onchanged: vi.fn(),
+    });
+
+    expect(screen.getByRole("button", { name: "All (2)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Untagged (1)" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Has suggestions/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Missing files/ })).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Untagged (1)" }));
+
+    expect(screen.queryByRole("button", { name: "tagged.jpg" })).toBeNull();
+    const untaggedThumb = screen.getByRole("button", { name: "untagged.jpg" });
+    await fireEvent.click(untaggedThumb);
+
+    expect(
+      screen.getByRole("dialog", { name: "Photo viewer: untagged.jpg" }),
+    ).toBeTruthy();
+    expect(screen.getByText("1 of 1")).toBeTruthy();
+  });
+
+  it("shows contextual Has suggestions and Missing files pills when present and falls back to All when an active contextual filter drops to zero", async () => {
+    const pile: Photo[] = [
+      {
+        id: 101,
+        activityId: 5,
+        tagSources: {},
+        path: "/photos/suggested.jpg",
+        fileName: "suggested.jpg",
+        exists: true,
+      },
+      {
+        id: 102,
+        activityId: 5,
+        tagSources: { 1: "manual" },
+        path: "/photos/missing.jpg",
+        fileName: "missing.jpg",
+        exists: false,
+      },
+    ];
+    const suggestions: FaceSuggestion[] = [
+      {
+        faceId: 9,
+        photoId: 101,
+        studentId: 2,
+        name: "Noah Patel",
+        score: 0.88,
+      },
+    ];
+
+    const { rerender } = render(PhotoPile, {
+      photos: pile,
+      roster,
+      suggestions,
+      onchanged: vi.fn(),
+    });
+
+    const suggestionsPill = screen.getByRole("button", {
+      name: "Has suggestions (1)",
+    });
+    const missingPill = screen.getByRole("button", {
+      name: "Missing files (1)",
+    });
+    expect(suggestionsPill).toBeTruthy();
+    expect(missingPill).toBeTruthy();
+
+    await fireEvent.click(suggestionsPill);
+    expect(screen.getByRole("button", { name: "suggested.jpg" })).toBeTruthy();
+    expect(screen.queryByText("Missing file")).toBeNull();
+
+    // When suggestions drop to zero, active contextual filter falls back to All
+    await rerender({
+      photos: pile,
+      roster,
+      suggestions: [],
+      onchanged: vi.fn(),
+    });
+    await tick();
+
+    expect(screen.queryByRole("button", { name: /Has suggestions/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "suggested.jpg" })).toBeTruthy();
+    expect(screen.getByText("Missing file")).toBeTruthy();
+  });
+
+  it("resets the pile filter to All when focusPhotoId targets a photo hidden by the active filter", async () => {
+    const scrollIntoView = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+
+    const pile: Photo[] = [
+      {
+        id: 101,
+        activityId: 5,
+        tagSources: { 1: "manual" },
+        path: "/photos/tagged.jpg",
+        fileName: "tagged.jpg",
+        exists: true,
+      },
+      {
+        id: 102,
+        activityId: 5,
+        tagSources: {},
+        path: "/photos/untagged.jpg",
+        fileName: "untagged.jpg",
+        exists: true,
+      },
+    ];
+
+    const { rerender } = render(PhotoPile, {
+      photos: pile,
+      roster,
+      suggestions: [],
+      onchanged: vi.fn(),
+      focusPhotoId: null,
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Untagged (1)" }));
+    expect(screen.queryByRole("button", { name: "tagged.jpg" })).toBeNull();
+
+    // Queue tray clicks "Show this photo" for photo 101 (currently filtered out)
+    await rerender({
+      photos: pile,
+      roster,
+      suggestions: [],
+      onchanged: vi.fn(),
+      focusPhotoId: 101,
+    });
+    await tick();
+
+    const targetFigure = document.getElementById("photo-101");
+    expect(targetFigure).toBeTruthy();
+    expect(targetFigure?.classList.contains("flash")).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole("button", { name: "All (2)" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+});
+
+function makeRoster(count: number): RosterEntry[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    studentId: idx + 1,
+    name: `Student ${idx + 1}`,
+    picturePath: null,
+    active: true,
+    photoCount: 0,
+    faceTagCount: 0,
+  }));
+}
+
+describe("PhotoPile controlled tagger popover", () => {
+  it("keeps at most one tagger menu open at a time and closes on outside click or Escape", async () => {
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged: vi.fn(),
+    });
+
+    const firstTrigger = screen.getByRole("button", { name: "Maya Lin" });
+    const secondTrigger = screen.getByRole("button", {
+      name: "Maya Lin, Noah Patel",
+    });
+
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    // Open first photo's tagger
+    await fireEvent.click(firstTrigger);
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+
+    // Opening second photo's tagger closes the first
+    await fireEvent.click(secondTrigger);
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+
+    // Clicking outside closes the open tagger
+    await fireEvent.click(document.body);
+    expect(secondTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+
+    // Re-open and close with Escape
+    await fireEvent.click(firstTrigger);
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("true");
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(firstTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("opens downward when near the top of the viewport and upward when there is room above", async () => {
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged: vi.fn(),
+    });
+
+    const firstTrigger = screen.getByRole("button", { name: "Maya Lin" });
+    const secondTrigger = screen.getByRole("button", {
+      name: "Maya Lin, Noah Patel",
+    });
+
+    vi.spyOn(firstTrigger, "getBoundingClientRect").mockReturnValue({
+      top: 40,
+      bottom: 68,
+      left: 0,
+      right: 140,
+      width: 140,
+      height: 28,
+      x: 0,
+      y: 40,
+      toJSON: () => {},
+    });
+    vi.spyOn(secondTrigger, "getBoundingClientRect").mockReturnValue({
+      top: 420,
+      bottom: 448,
+      left: 0,
+      right: 140,
+      width: 140,
+      height: 28,
+      x: 0,
+      y: 420,
+      toJSON: () => {},
+    });
+
+    await fireEvent.click(firstTrigger);
+    const downMenu = document.querySelector(".tag-menu");
+    expect(downMenu?.getAttribute("data-placement")).toBe("down");
+
+    await fireEvent.click(secondTrigger);
+    const upMenu = document.querySelector(".tag-menu");
+    expect(upMenu?.getAttribute("data-placement")).toBe("up");
+  });
+
+  it("omits the inline student filter for rosters of 8 or fewer, and auto-focuses and filters when roster exceeds 8", async () => {
+    const eightRoster = makeRoster(8);
+    const { rerender } = render(PhotoPile, {
+      photos: [photos[0]],
+      roster: eightRoster,
+      onchanged: vi.fn(),
+    });
+
+    const trigger = screen.getByRole("button", { name: "Student 1" });
+    await fireEvent.click(trigger);
+    expect(screen.queryByRole("searchbox", { name: "Filter students" })).toBeNull();
+
+    // Close and rerender with 9 students
+    await fireEvent.keyDown(window, { key: "Escape" });
+    const nineRoster = makeRoster(9);
+    nineRoster[8].name = "Zoe Alvarez";
+
+    await rerender({
+      photos: [photos[0]],
+      roster: nineRoster,
+      onchanged: vi.fn(),
+    });
+
+    await fireEvent.click(trigger);
+    await tick();
+
+    const searchInput = screen.getByRole("searchbox", {
+      name: "Filter students",
+    });
+    expect(document.activeElement).toBe(searchInput);
+
+    await fireEvent.input(searchInput, { target: { value: "zoe" } });
+    const checkboxes = screen.getAllByRole("checkbox");
+    expect(checkboxes).toHaveLength(1);
+    expect(screen.getByLabelText("Zoe Alvarez")).toBeTruthy();
   });
 });
