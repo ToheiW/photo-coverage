@@ -2,6 +2,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import Modal from "$lib/components/Modal.svelte";
   import ReportRow, { type ReportActivitySort } from "$lib/components/ReportRow.svelte";
+  import ReportStatsCard from "$lib/components/ReportStatsCard.svelte";
   import Tooltip from "$lib/components/Tooltip.svelte";
   import {
     api,
@@ -10,7 +11,6 @@
     type ReportOverview,
   } from "$lib/api";
   import { semesters } from "$lib/semesters.svelte";
-  import { READY_TOOLTIP } from "$lib/tooltipCopy";
 
   let overview = $state<ReportOverview | null>(null);
   let notices = $state<string[]>([]);
@@ -99,12 +99,6 @@
   let withSelections = $derived(
     overview?.students.filter((student) => student.activities.length > 0)
       .length ?? 0,
-  );
-
-  let percent = $derived(
-    overview && overview.stats.total > 0
-      ? Math.round((overview.stats.ready / overview.stats.total) * 100)
-      : 0,
   );
 
   // One entry per activity, counting children rather than photos, so three of
@@ -216,55 +210,7 @@
     </section>
   {/if}
 
-  <div class="card stats">
-    <div class="progress" aria-hidden="true">
-      <span style={`width:${percent}%`}></span>
-    </div>
-    <div class="numbers">
-      <div class="stat">
-        <strong>{overview.stats.ready} of {overview.stats.total}</strong>
-        <Tooltip
-          text={READY_TOOLTIP}
-          focusable
-          underline
-        >
-          <span>Ready</span>
-        </Tooltip>
-      </div>
-      <div class="stat">
-        <strong>{overview.stats.onePhoto}</strong>
-        <Tooltip
-          text="Students with a Report activity containing exactly one selected photo."
-          focusable
-          underline
-        >
-          <span>with one photo</span>
-        </Tooltip>
-      </div>
-      {#each overview.stats.categories as category (category.id)}
-        <div class="stat">
-          <strong>{category.count}</strong>
-          <Tooltip
-            text={`Students whose report uses an activity in the ${category.name} Category.`}
-            focusable
-            underline
-          >
-            <span>{category.name}</span>
-          </Tooltip>
-        </div>
-      {/each}
-      <div class="stat">
-        <strong>{overview.stats.done}</strong>
-        <Tooltip
-          text="Reports the teacher has reviewed. Done clears automatically when selections change."
-          focusable
-          underline
-        >
-          <span>marked Done</span>
-        </Tooltip>
-      </div>
-    </div>
-  </div>
+  <ReportStatsCard stats={overview.stats} students={overview.students} />
 
   {#if notices.length > 0}
     <div class="banner-notice notices">
@@ -458,50 +404,6 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .stats {
-    padding: 1rem 1.1rem 1.05rem;
-    margin-bottom: 1.1rem;
-  }
-
-  .progress {
-    height: 6px;
-    border-radius: 999px;
-    background: var(--line);
-    overflow: hidden;
-    margin-bottom: 0.85rem;
-  }
-
-  .progress span {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    border-radius: 999px;
-    transition: width var(--motion) var(--ease);
-  }
-
-  .numbers {
-    display: flex;
-    gap: 1.6rem;
-    flex-wrap: wrap;
-  }
-
-  .stat {
-    display: flex;
-    flex-direction: column;
-    gap: 0.1rem;
-  }
-
-  .stat strong {
-    font-size: 1.05rem;
-  }
-
-  .stat span {
-    font-size: 0.76rem;
-    color: var(--muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
 
   .notices {

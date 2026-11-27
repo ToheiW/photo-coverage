@@ -1,5 +1,6 @@
 <script lang="ts">
   import Tooltip from "./Tooltip.svelte";
+  import { formatStudentListTooltip } from "../tooltipCopy";
 
   let {
     photographed,
@@ -11,19 +12,13 @@
     missingStudents?: string[];
   } = $props();
 
-  const MAX_VISIBLE_NAMES = 8;
-
   let missing = $derived(Math.max(0, total - photographed));
   let state = $derived(total === 0 ? "empty" : missing === 0 ? "done" : "open");
-  let tooltipText = $derived.by(() => {
-    if (state !== "open" || missingStudents.length === 0) return null;
-    if (missingStudents.length <= MAX_VISIBLE_NAMES) {
-      return `Missing: ${missingStudents.join(", ")}`;
-    }
-    const shown = missingStudents.slice(0, MAX_VISIBLE_NAMES).join(", ");
-    const extra = missingStudents.length - MAX_VISIBLE_NAMES;
-    return `Missing: ${shown} +${extra} more`;
-  });
+  let tooltipText = $derived(
+    state === "open"
+      ? formatStudentListTooltip("Missing", missingStudents)
+      : null,
+  );
 </script>
 
 {#snippet badge()}

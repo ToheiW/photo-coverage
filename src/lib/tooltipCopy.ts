@@ -6,3 +6,18 @@ export const REPORT_CATEGORY_TOOLTIP =
 
 export const NO_REPORT_CATEGORY_TOOLTIP =
   "This activity does not appear in Reports until it has a Report Category.";
+
+const MAX_VISIBLE_NAMES = 8;
+
+export function formatStudentListTooltip(
+  label: string,
+  names: string[],
+): string | null {
+  if (names.length === 0) return null;
+  if (names.length <= MAX_VISIBLE_NAMES) {
+    return `${label}: ${names.join(", ")}`;
+  }
+  const shown = names.slice(0, MAX_VISIBLE_NAMES).join(", ");
+  const extra = names.length - MAX_VISIBLE_NAMES;
+  return `${label}: ${shown} +${extra} more`;
+}
