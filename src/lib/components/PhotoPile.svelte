@@ -8,6 +8,7 @@
     type Photo,
     type RosterEntry,
   } from "$lib/api";
+  import PhotoLightbox, { type LightboxItem } from "./PhotoLightbox.svelte";
   import PhotoThumb from "./PhotoThumb.svelte";
   import Tooltip from "./Tooltip.svelte";
   import { taggedStudentIds } from "$lib/utils";
@@ -58,7 +59,18 @@
   });
 
   let copiedId = $state<number | null>(null);
+  let lightboxIndex = $state<number | null>(null);
   let message = $state("");
+
+  let lightboxItems = $derived<LightboxItem[]>(
+    photos.map((photo) => ({
+      id: photo.id,
+      path: photo.path,
+      fileName: photo.fileName,
+      exists: photo.exists,
+      taggedNames: taggedNames(photo),
+    })),
+  );
   let undo = $state<{
     activityId: number;
     path: string;
@@ -231,14 +243,14 @@
   </div>
 {:else}
   <div class="grid">
-    {#each photos as photo (photo.id)}
+    {#each photos as photo, idx (photo.id)}
       <figure
         class="tile"
         class:flash={flash === photo.id}
         id={`photo-${photo.id}`}
       >
         <div class="image-wrap">
-          <PhotoThumb {photo} onclick={() => reveal(photo)} />
+          <PhotoThumb {photo} onclick={() => (lightboxIndex = idx)} />
           <div class="overlay">
             <button type="button" class="chip" onclick={() => reveal(photo)}>
               Reveal
@@ -327,6 +339,14 @@
       </figure>
     {/each}
   </div>
+{/if}
+
+{#if lightboxIndex !== null && lightboxItems.length > 0}
+  <PhotoLightbox
+    items={lightboxItems}
+    initialIndex={lightboxIndex}
+    onclose={() => (lightboxIndex = null)}
+  />
 {/if}
 
 {#if undo}
