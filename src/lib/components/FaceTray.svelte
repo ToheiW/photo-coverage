@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, mediaUrl, errorMessage, type FaceActivity, type Photo } from "$lib/api";
+  import { isTypingTarget } from "$lib/utils";
   import PhotoLightbox from "./PhotoLightbox.svelte";
   import Tooltip from "./Tooltip.svelte";
 
@@ -73,7 +74,22 @@
     }
     void run(() => api.undoFaceTags(activityId));
   }
+
+  function onkeydown(event: KeyboardEvent) {
+    if (!current || !photo || busy) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (isTypingTarget(event.target)) return;
+    if (document.querySelector('[role="dialog"]')) return;
+    const index = Number(event.key) - 1;
+    if (!Number.isInteger(index) || index < 0 || index > 2) return;
+    const candidate = current.candidates[index];
+    if (!candidate) return;
+    event.preventDefault();
+    accept(current.faceId, candidate.studentId);
+  }
 </script>
+
+<svelte:window {onkeydown} />
 
 <section class="tray card">
   <header class="tray-head">
@@ -187,7 +203,7 @@
       <div class="decide">
         <p class="muted which">Who is this?</p>
         <ul class="candidates">
-          {#each current.candidates as candidate (candidate.studentId)}
+          {#each current.candidates as candidate, index (candidate.studentId)}
             <li>
               <span class="candidate-name">{candidate.name}</span>
               <span class="score-help">
@@ -202,11 +218,14 @@
               <Tooltip text="Adds the student tag and teaches the matcher from this face. The manual photo count stays unchanged.">
                 <button
                   type="button"
-                  class="btn small primary"
+                  class="btn small primary tag-btn"
                   disabled={busy}
                   onclick={() => accept(current!.faceId, candidate.studentId)}
                 >
                   Tag
+                  {#if index < 3}
+                    <kbd class="keycap" aria-hidden="true">{index + 1}</kbd>
+                  {/if}
                 </button>
               </Tooltip>
               <Tooltip text={`Rejects only ${candidate.name} for this face. Another candidate may appear.`}>
@@ -385,6 +404,27 @@
 
   .score-help {
     margin-right: auto;
+  }
+
+  .tag-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.15em;
+    padding: 0 0.25rem;
+    border-radius: 4px;
+    font-family: inherit;
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.35;
+    background: rgba(255, 255, 255, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.28);
   }
 
   .quiet {
