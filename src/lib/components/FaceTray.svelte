@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api, mediaUrl, errorMessage, type FaceActivity, type Photo } from "$lib/api";
+  import Tooltip from "./Tooltip.svelte";
 
   let {
     activityId,
@@ -181,35 +182,48 @@
           {#each current.candidates as candidate (candidate.studentId)}
             <li>
               <span class="candidate-name">{candidate.name}</span>
-              <span class="score">{Math.round(candidate.score * 100)}%</span>
-              <button
-                type="button"
-                class="btn small primary"
-                disabled={busy}
-                onclick={() => accept(current!.faceId, candidate.studentId)}
-              >
-                Tag
-              </button>
-              <button
-                type="button"
-                class="btn small"
-                disabled={busy}
-                title={`Not ${candidate.name}`}
-                onclick={() => reject(current!.faceId, candidate.studentId)}
-              >
-                Not
-              </button>
+              <span class="score-help">
+                <Tooltip
+                  text="A resemblance comparison with the student's Reference gallery, not the probability that the match is correct."
+                  focusable
+                  underline
+                >
+                  <span class="score">Similarity {Math.round(candidate.score * 100)}</span>
+                </Tooltip>
+              </span>
+              <Tooltip text="Adds the student tag and teaches the matcher from this face. The manual photo count stays unchanged.">
+                <button
+                  type="button"
+                  class="btn small primary"
+                  disabled={busy}
+                  onclick={() => accept(current!.faceId, candidate.studentId)}
+                >
+                  Tag
+                </button>
+              </Tooltip>
+              <Tooltip text={`Rejects only ${candidate.name} for this face. Another candidate may appear.`}>
+                <button
+                  type="button"
+                  class="btn small"
+                  disabled={busy}
+                  onclick={() => reject(current!.faceId, candidate.studentId)}
+                >
+                  Not
+                </button>
+              </Tooltip>
             </li>
           {/each}
         </ul>
-        <button
-          type="button"
-          class="btn small danger"
-          disabled={busy}
-          onclick={dismiss}
-        >
-          {dismissArmed ? "Yes, no one on this roster" : "Not on this roster"}
-        </button>
+        <Tooltip text="Dismisses this face so it will not return in this activity, and deletes its retained embedding. Existing tags do not change.">
+          <button
+            type="button"
+            class="btn small danger"
+            disabled={busy}
+            onclick={dismiss}
+          >
+            {dismissArmed ? "Yes, no one on this roster" : "Not on this roster"}
+          </button>
+        </Tooltip>
       </div>
     </div>
   {:else if faces.job.status === "done" && !message}
@@ -339,6 +353,9 @@
   .score {
     font-size: 0.72rem;
     color: var(--muted);
+  }
+
+  .score-help {
     margin-right: auto;
   }
 

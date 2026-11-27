@@ -72,11 +72,11 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 - Refusals are product messages shown to the teacher verbatim. A database failure is passed through unchanged rather than dressed up as a rule.
 
 ### Report progress
-- Completed means two activities from different categories, each with at least one photo. A student with a one-photo activity stays completed and carries a warning.
-- The Reports header shows completed students against the active total, the number of students with a one-photo warning, per-category student counts, and the Done count.
+- Ready means exactly two activities from different categories, each with two or three selected photos. Reports with one photo or more than three remain selectable and exportable, but are not Ready and carry a warning.
+- The Reports header shows Ready students against the active total, the number of students with a one-photo warning, per-category student counts, and the Done count.
 
 ### Report export
-- The teacher picks the set first: everyone with selections, rule-satisfied students only, or Done students only.
+- The teacher picks the set first: everyone with selections, Ready students only, or Done students only.
 - Export writes one folder per student into a folder chosen in a file dialog.
 - Files are named `Student Name Activity Name 1.jpg`, numbered in the activity's pile order, with no parentheses. Student and activity names are sanitised for the filesystem.
 - Existing student folders merge and same-named files are overwritten.
@@ -123,7 +123,7 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 - Lists every active student alphabetically, including those with no selected photos yet.
 - Each collapsible row shows the student, their Done tick, the activities and photo counts in their report, and any warning. Expanding the row shows the categorised activities where the student has tagged or selected photos, each with its category, the number of photos labelled "selected", a toggle to show untagged photos, and the photo grid.
 - Selecting a photo that would break a rule is refused inline with the reason. A fourth photo asks for confirmation first.
-- The header shows progress: completed students, one-photo warnings, per-category counts, and Done.
+- The header shows progress: Ready students, one-photo warnings, per-category counts, and Done.
 - A dismissible notice lists students whose report photos disappeared when photos left their activities.
 - "Export reports" opens a dialog to choose the student set, then a folder, then shows a summary listing imperfect students first.
 

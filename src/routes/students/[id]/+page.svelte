@@ -16,6 +16,7 @@
   import Modal from "$lib/components/Modal.svelte";
   import PhotoThumb from "$lib/components/PhotoThumb.svelte";
   import StudentForm from "$lib/components/StudentForm.svelte";
+  import Tooltip from "$lib/components/Tooltip.svelte";
 
   let detail = $state<StudentDetail | null>(null);
   let loading = $state(true);
@@ -170,7 +171,11 @@
           {/if}
           · {detail.history.length}
           {detail.history.length === 1 ? "activity" : "activities"} · {totalCounted}
-          photos counted
+          <Tooltip
+            text="The sum of manual activity counts, which may differ from the number of tagged photo files."
+            focusable
+            underline
+          >photos counted</Tooltip>
         </p>
       </div>
     </div>
@@ -213,18 +218,26 @@
     {#if detail.face.consent}
       <div class="face-body">
         <div class="refs-head">
-          <span class="muted">
-            {detail.face.referenceCount}
-            {detail.face.referenceCount === 1 ? "reference" : "references"}
-          </span>
-          <button
-            type="button"
-            class="btn small"
-            disabled={faceBusy}
-            onclick={addEnrolment}
+          <Tooltip
+            text="Faces in the Reference gallery used to compare and suggest this student."
+            focusable
+            underline
           >
-            Add a clear photo
-          </button>
+            <span class="muted">
+              {detail.face.referenceCount}
+              {detail.face.referenceCount === 1 ? "reference" : "references"}
+            </span>
+          </Tooltip>
+          <Tooltip text="Adds an Enrolment face directly to the Reference gallery. Use one clear, front-facing, unobstructed face.">
+            <button
+              type="button"
+              class="btn small"
+              disabled={faceBusy}
+              onclick={addEnrolment}
+            >
+              Add a clear photo
+            </button>
+          </Tooltip>
         </div>
 
         {#if detail.face.references.length === 0}
@@ -247,7 +260,13 @@
                   <span class="ref-missing">?</span>
                 {/if}
                 {#if reference.enrolment}
-                  <span class="ref-tag">enrolment</span>
+                  <Tooltip
+                    text="Added directly as an Enrolment face. The original photo remains in its current location."
+                    focusable
+                    underline
+                  >
+                    <span class="ref-tag">enrolment</span>
+                  </Tooltip>
                 {/if}
                 <button
                   type="button"

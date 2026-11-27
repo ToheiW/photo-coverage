@@ -96,7 +96,7 @@ impl ReportState {
     }
 
     /// Two activities from two different categories.
-    pub fn completed(&self) -> bool {
+    fn has_two_categories(&self) -> bool {
         let mut activities = self.categorised();
         let Some(first) = activities.next() else {
             return false;
@@ -105,6 +105,11 @@ impl ReportState {
             return false;
         };
         activities.next().is_none() && first.category_id != second.category_id
+    }
+
+    /// Two activities from different categories, with two or three photos in each.
+    pub fn ready(&self) -> bool {
+        self.has_two_categories() && self.warnings().is_empty()
     }
 
     /// One photo is worth a warning; more than three is worth a bigger one.
@@ -625,7 +630,7 @@ mod tests {
     }
 
     #[test]
-    fn semester_states_derive_completion_and_warnings() {
+    fn semester_states_derive_category_rules_and_warnings() {
         let (conn, semester_id, english, ib) = scratch();
         let ada = student(&conn, "Ada");
         let grace = student(&conn, "Grace");
@@ -641,11 +646,11 @@ mod tests {
         let states = semester_states(&conn, semester_id).unwrap();
         assert_eq!(states.len(), 2);
         assert_eq!(states[0].name, "Ada");
-        assert!(states[0].completed());
+        assert!(states[0].has_two_categories());
         assert!(states[0].done);
         assert_eq!(states[0].warnings().len(), 2);
         assert_eq!(states[1].name, "Grace");
-        assert!(!states[1].completed());
+        assert!(!states[1].has_two_categories());
         assert!(!states[1].done);
         assert_eq!(states[1].warnings().len(), 1);
         assert!(states[1].has_one_photo_activity());

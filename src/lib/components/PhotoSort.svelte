@@ -7,6 +7,7 @@
     type RosterEntry,
   } from "$lib/api";
   import PhotoThumb from "./PhotoThumb.svelte";
+  import Tooltip from "./Tooltip.svelte";
   import { taggedStudentIds } from "$lib/utils";
 
   let { photos, roster }: { photos: Photo[]; roster: RosterEntry[] } = $props();
@@ -129,16 +130,20 @@
         {selected.length === 1 ? "photo" : "photos"} selected
       {/if}
     </span>
-    <button
-      type="button"
-      class="btn primary"
-      disabled={selected.length === 0 || exporting}
-      onclick={exportSelected}
-    >
-      {exporting
-        ? "Exporting…"
-        : `Export${selected.length > 0 ? ` ${selected.length}` : ""} selected`}
-    </button>
+    {#if selected.length === 0}
+      <Tooltip text="Select at least one photo before exporting." focusable>
+        <button type="button" class="btn primary" disabled>Export selected</button>
+      </Tooltip>
+    {:else}
+      <button
+        type="button"
+        class="btn primary"
+        disabled={exporting}
+        onclick={exportSelected}
+      >
+        {exporting ? "Exporting…" : `Export ${selected.length} selected`}
+      </button>
+    {/if}
   </div>
 {/if}
 

@@ -33,16 +33,17 @@ pub fn get_report_overview(
 
     let states = reports::semester_states(&conn, semester_id)?;
 
-    let mut completed = 0;
+    let mut ready = 0;
     let mut one_photo = 0;
     let mut done_count = 0;
     let mut category_counts = vec![0i64; categories.len()];
     let mut report_students = Vec::new();
 
     for state in &states {
-        let is_complete = state.completed();
-        if is_complete {
-            completed += 1;
+        let warnings = state.warnings();
+        let is_ready = state.ready();
+        if is_ready {
+            ready += 1;
         }
         if state.has_one_photo_activity() {
             one_photo += 1;
@@ -62,8 +63,8 @@ pub fn get_report_overview(
             name: state.name.clone(),
             picture_path: state.picture_path.clone(),
             done: state.done,
-            completed: is_complete,
-            warnings: state.warnings(),
+            ready: is_ready,
+            warnings,
             activities,
         });
     }
@@ -74,7 +75,7 @@ pub fn get_report_overview(
         students: report_students,
         stats: ReportStats {
             total,
-            completed,
+            ready,
             one_photo,
             done: done_count,
             categories: categories
@@ -224,7 +225,7 @@ pub fn export_reports(
     if !Path::new(&destination).is_dir() {
         return Err("Choose a folder that exists.".to_string());
     }
-    if !matches!(scope.as_str(), "all" | "complete" | "done") {
+    if !matches!(scope.as_str(), "all" | "ready" | "done") {
         return Err("Choose which students to export.".to_string());
     }
 
@@ -237,7 +238,7 @@ pub fn export_reports(
             continue;
         }
         let include = match scope.as_str() {
-            "complete" => state.completed(),
+            "ready" => state.ready(),
             "done" => state.done,
             _ => true,
         };

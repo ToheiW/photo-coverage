@@ -5,6 +5,10 @@
   import { ActivityStore } from "$lib/activity.svelte";
   import { onFileDrop } from "$lib/dragDrop";
   import { formatDate, isTypingTarget } from "$lib/utils";
+  import {
+    NO_REPORT_CATEGORY_TOOLTIP,
+    REPORT_CATEGORY_TOOLTIP,
+  } from "$lib/tooltipCopy";
   import Avatar from "./Avatar.svelte";
   import CoverageBadge from "./CoverageBadge.svelte";
   import Modal from "./Modal.svelte";
@@ -13,6 +17,7 @@
   import PhotoPile from "./PhotoPile.svelte";
   import PhotoSort from "./PhotoSort.svelte";
   import FaceTray from "./FaceTray.svelte";
+  import Tooltip from "./Tooltip.svelte";
 
   let { activityId }: { activityId: number } = $props();
 
@@ -107,7 +112,17 @@
           · {activity.detail.activity.semesterName}
         {/if}
         {#if activity.detail.activity.categoryName}
-          · {activity.detail.activity.categoryName}
+          · <Tooltip
+            text={REPORT_CATEGORY_TOOLTIP}
+            focusable
+            underline
+          >{activity.detail.activity.categoryName}</Tooltip>
+        {:else}
+          · <Tooltip
+            text={NO_REPORT_CATEGORY_TOOLTIP}
+            focusable
+            underline
+          >No report category</Tooltip>
         {/if}
         {#if activity.detail.activity.description}
           · {activity.detail.activity.description}
@@ -115,15 +130,22 @@
       </p>
     </div>
     <div class="actions">
-      <button
-        class="btn"
-        type="button"
-        onclick={() => activity.exportCoverage()}
-        disabled={activity.exporting || activity.detail.roster.length === 0}
-        title="Save this roster as a CSV file"
-      >
-        {activity.exporting ? "Exporting…" : "Export coverage"}
-      </button>
+      {#if activity.detail.roster.length === 0}
+        <Tooltip text="Add students to this Roster before exporting Coverage." focusable>
+          <button class="btn" type="button" disabled>Export coverage</button>
+        </Tooltip>
+      {:else}
+        <Tooltip text="Save this Roster and its manual photo counts as a CSV file.">
+          <button
+            class="btn"
+            type="button"
+            onclick={() => activity.exportCoverage()}
+            disabled={activity.exporting}
+          >
+            {activity.exporting ? "Exporting…" : "Export coverage"}
+          </button>
+        </Tooltip>
+      {/if}
       <button class="btn" type="button" onclick={() => (rosterOpen = true)}>
         Edit roster
       </button>
@@ -155,7 +177,12 @@
               <span class="figure-value">{activity.photographed}</span>
             {/key}
           </strong>
-          of {activity.total} photographed
+          of {activity.total}
+          <Tooltip
+            text="Coverage uses the manual count. Tagged photo files change it only when Sync counts from tags is used."
+            focusable
+            underline
+          >photographed</Tooltip>
         </p>
         <p class="muted coverage-note">
           {#if activity.total === 0}
@@ -187,15 +214,19 @@
         <span class="muted">{activity.total} students</span>
       </div>
       <div class="roster-tools">
-        <button
-          type="button"
-          class="btn small"
-          title="Sets each count to the higher of its current value and the number of photos tagged to that student. Nothing changes until you press it."
-          disabled={activity.applyingTags || activity.detail.roster.length === 0}
-          onclick={() => activity.syncCountsFromTags()}
+        <Tooltip
+          text="Sets each manual count to the higher of its current value and the number of tagged photos. Nothing changes until you press it."
+          focusable={activity.detail.roster.length === 0}
         >
-          {activity.applyingTags ? "Syncing…" : "Sync counts from tags"}
-        </button>
+          <button
+            type="button"
+            class="btn small"
+            disabled={activity.applyingTags || activity.detail.roster.length === 0}
+            onclick={() => activity.syncCountsFromTags()}
+          >
+            {activity.applyingTags ? "Syncing…" : "Sync counts from tags"}
+          </button>
+        </Tooltip>
         <button
           type="button"
           class="btn small"
@@ -309,20 +340,24 @@
         </span>
       </div>
       <div class="mode-toggle" role="group" aria-label="Photo view">
-        <button
-          type="button"
-          class:on={photosMode === "tag"}
-          onclick={() => (photosMode = "tag")}
-        >
-          Tag
-        </button>
-        <button
-          type="button"
-          class:on={photosMode === "sort"}
-          onclick={() => (photosMode = "sort")}
-        >
-          Sort
-        </button>
+        <Tooltip text="Assign students to photos and review face suggestions.">
+          <button
+            type="button"
+            class:on={photosMode === "tag"}
+            onclick={() => (photosMode = "tag")}
+          >
+            Tag
+          </button>
+        </Tooltip>
+        <Tooltip text="Group photos by tagged student and select files to export. Multi-tagged photos appear in each student's group.">
+          <button
+            type="button"
+            class:on={photosMode === "sort"}
+            onclick={() => (photosMode = "sort")}
+          >
+            Sort
+          </button>
+        </Tooltip>
       </div>
     </header>
 
@@ -536,7 +571,7 @@
     cursor: pointer;
   }
 
-  .mode-toggle button + button {
+  .mode-toggle :global([data-tooltip-trigger] + [data-tooltip-trigger]) {
     border-left: 1px solid var(--line);
   }
 

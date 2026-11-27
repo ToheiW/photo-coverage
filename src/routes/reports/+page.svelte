@@ -2,6 +2,7 @@
   import { open } from "@tauri-apps/plugin-dialog";
   import Modal from "$lib/components/Modal.svelte";
   import ReportRow, { type ReportActivitySort } from "$lib/components/ReportRow.svelte";
+  import Tooltip from "$lib/components/Tooltip.svelte";
   import {
     api,
     errorMessage,
@@ -9,6 +10,7 @@
     type ReportOverview,
   } from "$lib/api";
   import { semesters } from "$lib/semesters.svelte";
+  import { READY_TOOLTIP } from "$lib/tooltipCopy";
 
   let overview = $state<ReportOverview | null>(null);
   let notices = $state<string[]>([]);
@@ -18,7 +20,7 @@
   let requestId = 0;
 
   let exportOpen = $state(false);
-  let scope = $state<"all" | "complete" | "done">("all");
+  let scope = $state<"all" | "ready" | "done">("all");
   let exporting = $state(false);
   let exportError = $state("");
   let summary = $state<ReportExportSummary | null>(null);
@@ -101,7 +103,7 @@
 
   let percent = $derived(
     overview && overview.stats.total > 0
-      ? Math.round((overview.stats.completed / overview.stats.total) * 100)
+      ? Math.round((overview.stats.ready / overview.stats.total) * 100)
       : 0,
   );
 
@@ -155,14 +157,20 @@
     </p>
   </div>
   <div class="actions">
-    <button
-      class="btn primary"
-      type="button"
-      disabled={semesters.selectedId === null || withSelections === 0}
-      onclick={openExport}
-    >
-      Export reports
-    </button>
+    {#if semesters.selectedId === null || withSelections === 0}
+      <Tooltip
+        text={semesters.selectedId === null
+          ? "Choose a Semester before exporting reports."
+          : "Add report photos before exporting."}
+        focusable
+      >
+        <button class="btn primary" type="button" disabled>Export reports</button>
+      </Tooltip>
+    {:else}
+      <button class="btn primary" type="button" onclick={openExport}>
+        Export reports
+      </button>
+    {/if}
   </div>
 </div>
 
@@ -180,15 +188,27 @@
 {:else if overview}
   {#if usedActivities.length > 0}
     <section class="card tracker">
-      <h2>Used</h2>
+      <h2>
+        <Tooltip
+          text="Activities appearing in at least one student's report for the current Semester."
+          focusable
+          underline
+        >Used</Tooltip>
+      </h2>
       <ul class="tracker-list">
         {#each usedActivities as entry (entry.activityId)}
-          <li class="tracker-row" title={entry.names.join(", ")}>
+          <li class="tracker-row">
             <span class="tracker-title">
               <span class="category">{entry.categoryName}</span>
               <span class="tracker-name">{entry.name}</span>
             </span>
-            <span class="tracker-count">{entry.names.length}</span>
+            <Tooltip
+              text={`Used by ${entry.names.length} ${entry.names.length === 1 ? "student" : "students"}: ${entry.names.join(", ")}.`}
+              focusable
+              underline
+            >
+              <span class="tracker-count">{entry.names.length}</span>
+            </Tooltip>
             <span class="tracker-kids">{summariseNames(entry.names)}</span>
           </li>
         {/each}
@@ -202,22 +222,46 @@
     </div>
     <div class="numbers">
       <div class="stat">
-        <strong>{overview.stats.completed} of {overview.stats.total}</strong>
-        <span>completed</span>
+        <strong>{overview.stats.ready} of {overview.stats.total}</strong>
+        <Tooltip
+          text={READY_TOOLTIP}
+          focusable
+          underline
+        >
+          <span>Ready</span>
+        </Tooltip>
       </div>
       <div class="stat">
         <strong>{overview.stats.onePhoto}</strong>
-        <span>with one photo</span>
+        <Tooltip
+          text="Students with a Report activity containing exactly one selected photo."
+          focusable
+          underline
+        >
+          <span>with one photo</span>
+        </Tooltip>
       </div>
       {#each overview.stats.categories as category (category.id)}
         <div class="stat">
           <strong>{category.count}</strong>
-          <span>{category.name}</span>
+          <Tooltip
+            text={`Students whose report uses an activity in the ${category.name} Category.`}
+            focusable
+            underline
+          >
+            <span>{category.name}</span>
+          </Tooltip>
         </div>
       {/each}
       <div class="stat">
         <strong>{overview.stats.done}</strong>
-        <span>marked done</span>
+        <Tooltip
+          text="Reports the teacher has reviewed. Done clears automatically when selections change."
+          focusable
+          underline
+        >
+          <span>marked Done</span>
+        </Tooltip>
       </div>
     </div>
   </div>
@@ -310,8 +354,8 @@
           Everyone with report photos ({withSelections})
         </label>
         <label>
-          <input type="radio" bind:group={scope} value="complete" />
-          Rule-satisfied only ({overview?.stats.completed ?? 0})
+          <input type="radio" bind:group={scope} value="ready" />
+          Ready only ({overview?.stats.ready ?? 0})
         </label>
         <label>
           <input type="radio" bind:group={scope} value="done" />

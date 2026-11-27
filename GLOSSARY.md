@@ -48,6 +48,10 @@ _Avoid_: chosen activities, tracker, participation list
 The teacher's sign-off that one student's semester report has been reviewed. It clears by itself whenever that student's selections change.
 _Avoid_: complete, finished, locked
 
+**Ready**:
+A student's semester report with exactly two **Report activities** from different **Categories**, each containing two or three selected photos.
+_Avoid_: completed, rule-satisfied, complete
+
 **Report export**:
 One folder per student, named `Student Name Activity Name 1.jpg`, written into a folder the teacher picks. Photo files are copied; the database keeps only paths.
 _Avoid_: download, publish
@@ -63,6 +67,14 @@ _Avoid_: label, assignment
 **Reference gallery**:
 The faces one child has taught the matcher: every accepted face tag, deduplicated and capped. It is the only thing suggestions are scored against.
 _Avoid_: training set, profile, model
+
+**Enrolment face**:
+A face added directly to a child's **Reference gallery** from a chosen photo whose original file remains in its current location.
+_Avoid_: profile photo, copied reference, training photo
+
+**Similarity score**:
+A numeric comparison between a face and a child's **Reference gallery** that measures resemblance, not the probability that the child is the correct match.
+_Avoid_: match percentage, confidence, probability
 
 **Clear match**:
 A face whose best candidate clears the similarity floor and beats the best candidate for every other child by the margin. Only a clear match may show a suggestion chip.

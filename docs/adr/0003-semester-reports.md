@@ -1,6 +1,6 @@
 # Semester reports use selected photos
 
-A semester report is a per-student selection of photos that already belong to the semester's activities. An activity carries a semester and an optional category. A student's report may hold exactly two activities from two different categories, each with one to three photos (a fourth needs explicit confirmation). A report uses an activity as soon as its first photo is selected and drops the activity when its last selected photo is removed.
+A semester report is a per-student selection of photos that already belong to the semester's activities. An activity carries a semester and an optional category. A student's report may hold exactly two activities from two different categories. One or more photos may be selected in each activity, and a fourth needs explicit confirmation; the report is **Ready** only when each activity contains two or three selected photos. A report uses an activity as soon as its first photo is selected and drops the activity when its last selected photo is removed.
 
 Students stay global across semesters. Activities, and therefore report selections, are scoped to one semester; the top bar selects the semester for Activities and Reports and remembers it. "All semesters" exists for browsing activities but is not offered on Reports, because a report belongs to exactly one semester.
 
@@ -8,7 +8,7 @@ The categories table is seeded with English, IB, and Art. There is no category m
 
 Selections save immediately, like tagging. A per-student Done tick records sign-off and clears automatically whenever that student's selections change, including when a selected photo leaves its activity. That removal also writes a dismissible notice naming the affected students, because a report shrinking without explanation is worse than a warning.
 
-Export writes one folder per student into a folder the teacher picks, named `Student Name Activity Name 1.jpg` in photo-pile order. Existing folders merge and files overwrite; missing source files are skipped and listed. The teacher chooses the set to export: everyone with selections, rule-satisfied students only, or Done students only.
+Export writes one folder per student into a folder the teacher picks, named `Student Name Activity Name 1.jpg` in photo-pile order. Existing folders merge and files overwrite; missing source files are skipped and listed. The teacher chooses the set to export: everyone with selections, **Ready** students only, or **Done** students only.
 
 ## Consequences
 

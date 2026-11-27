@@ -4,6 +4,7 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorMessage, type BackupInfo } from "$lib/api";
   import Modal from "$lib/components/Modal.svelte";
+  import Tooltip from "$lib/components/Tooltip.svelte";
 
   let dir = $state("");
   let backups = $state<BackupInfo[]>([]);
@@ -86,19 +87,25 @@
       A copy is saved when the app opens each day, and the last 14 are kept.
       Restoring asks first and snapshots your current data.
     </p>
+    <p class="muted">
+      Backups include students, activities, counts, tags and settings. Photo
+      files and face vectors are not included.
+    </p>
   </div>
   <div class="actions">
     <button class="btn" type="button" onclick={reveal} disabled={!dir}>
       Reveal folder
     </button>
-    <button
-      class="btn primary"
-      type="button"
-      onclick={backupNow}
-      disabled={busy}
-    >
-      {busy ? "Backing up…" : "Back up now"}
-    </button>
+    <Tooltip text="Saves app data only. Photo files and face vectors are not included.">
+      <button
+        class="btn primary"
+        type="button"
+        onclick={backupNow}
+        disabled={busy}
+      >
+        {busy ? "Backing up…" : "Back up now"}
+      </button>
+    </Tooltip>
   </div>
 </div>
 

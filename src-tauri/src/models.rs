@@ -112,7 +112,7 @@ pub struct ReportStudent {
     pub name: String,
     pub picture_path: Option<String>,
     pub done: bool,
-    pub completed: bool,
+    pub ready: bool,
     pub activities: Vec<ReportActivity>,
     pub warnings: Vec<String>,
 }
@@ -129,7 +129,7 @@ pub struct CategoryCount {
 #[serde(rename_all = "camelCase")]
 pub struct ReportStats {
     pub total: i64,
-    pub completed: i64,
+    pub ready: i64,
     pub one_photo: i64,
     pub done: i64,
     pub categories: Vec<CategoryCount>,

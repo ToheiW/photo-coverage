@@ -18,6 +18,8 @@
     type ReportStudent,
   } from "$lib/api";
   import Modal from "./Modal.svelte";
+  import Tooltip from "./Tooltip.svelte";
+  import { READY_TOOLTIP } from "$lib/tooltipCopy";
 
   let {
     student,
@@ -232,13 +234,24 @@
       {#each student.warnings as warning (warning)}
         <span class="warn">{warning}</span>
       {/each}
-      {#if student.completed && student.warnings.length === 0}
-        <span class="ok">Ready</span>
+      {#if student.ready}
+        <Tooltip
+          text={READY_TOOLTIP}
+          focusable
+          underline
+        >
+          <span class="ok">Ready</span>
+        </Tooltip>
       {/if}
-      <label class="done" title="Mark this student's report as reviewed">
-        <input type="checkbox" checked={student.done} onchange={toggleDone} />
-        Done
-      </label>
+      <Tooltip
+        text="You reviewed this report. Done clears automatically if its selections change."
+        underline
+      >
+        <label class="done">
+          <input type="checkbox" checked={student.done} onchange={toggleDone} />
+          Done
+        </label>
+      </Tooltip>
     </div>
   </div>
 
@@ -273,11 +286,19 @@
             <div class="activity-head">
               <span class="category">{activity.categoryName}</span>
               <span class="activity-name">{activity.name}</span>
-              <span class="count">
-                {useCount === 0
-                  ? "Not yet used"
-                  : `Already used ${useCount} ${useCount === 1 ? "time" : "times"}`}
-              </span>
+              <Tooltip
+                text={useCount === 0
+                  ? "No student's report uses this activity in the current Semester."
+                  : `${useCount} ${useCount === 1 ? "student uses" : "students use"} this activity in a report for the current Semester.`}
+                focusable
+                underline
+              >
+                <span class="count">
+                  {useCount === 0
+                    ? "Not yet used"
+                    : `Already used ${useCount} ${useCount === 1 ? "time" : "times"}`}
+                </span>
+              </Tooltip>
               <span class="count" class:low={selectedCount(activity) === 1}>
                 {selectedCount(activity)} selected
               </span>

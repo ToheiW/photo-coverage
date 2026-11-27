@@ -136,6 +136,8 @@
             {/if}
             {#if activity.categoryName}
               · {activity.categoryName}
+            {:else}
+              · No report category
             {/if}
           </p>
           {#if activity.description}

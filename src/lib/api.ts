@@ -47,7 +47,7 @@ export interface ReportStudent {
   name: string;
   picturePath: string | null;
   done: boolean;
-  completed: boolean;
+  ready: boolean;
   activities: ReportActivity[];
   warnings: string[];
 }
@@ -60,7 +60,7 @@ export interface CategoryCount {
 
 export interface ReportStats {
   total: number;
-  completed: number;
+  ready: number;
   onePhoto: number;
   done: number;
   categories: CategoryCount[];
@@ -356,7 +356,7 @@ export const api = {
   exportReports: (
     semesterId: number,
     destination: string,
-    scope: "all" | "complete" | "done",
+    scope: "all" | "ready" | "done",
   ) =>
     invoke<ReportExportSummary>("export_reports", {
       semesterId,

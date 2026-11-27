@@ -9,6 +9,7 @@
     type RosterEntry,
   } from "$lib/api";
   import PhotoThumb from "./PhotoThumb.svelte";
+  import Tooltip from "./Tooltip.svelte";
   import { taggedStudentIds } from "$lib/utils";
 
   let {
@@ -203,6 +204,21 @@
         return null;
     }
   }
+
+  function provenanceHelp(source: string | undefined): string {
+    switch (source) {
+      case "face chip":
+        return "Accepted from a Clear match suggestion.";
+      case "review queue":
+        return "Accepted from the face Review queue.";
+      case "backfill":
+        return "An existing tag linked to a single detected face during analysis.";
+      case "was a face tag":
+        return "The tag remains, but its stored face evidence was removed or could not be reattached.";
+      default:
+        return "";
+    }
+  }
 </script>
 
 {#if message}
@@ -245,23 +261,26 @@
             <div class="suggestions">
               {#each byPhoto.get(photo.id) ?? [] as chip (chip.faceId)}
                 <span class="suggestion">
-                  <button
-                    type="button"
-                    class="face-chip"
-                    title={`Tag ${chip.name} (${Math.round(chip.score * 100)}% match)`}
-                    onclick={() => acceptChip(chip)}
-                  >
-                    {chip.name}
-                    <span class="check" aria-hidden="true">✓</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="face-reject"
-                    title={`Not ${chip.name}`}
-                    onclick={() => rejectChip(chip)}
-                  >
-                    ✕
-                  </button>
+                  <Tooltip text={`Tags ${chip.name} and teaches the matcher from this face; the manual photo count stays unchanged. Similarity ${Math.round(chip.score * 100)} measures resemblance, not probability.`}>
+                    <button
+                      type="button"
+                      class="face-chip"
+                      onclick={() => acceptChip(chip)}
+                    >
+                      {chip.name}
+                      <span class="check" aria-hidden="true">✓</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip text={`Rejects only ${chip.name} for this face. Another candidate may appear.`}>
+                    <button
+                      type="button"
+                      class="face-reject"
+                      aria-label={`Not ${chip.name}`}
+                      onclick={() => rejectChip(chip)}
+                    >
+                      ✕
+                    </button>
+                  </Tooltip>
                 </span>
               {/each}
             </div>
@@ -288,12 +307,15 @@
                       />
                       <span>{entry.name}</span>
                       {#if provenance(photo.tagSources[entry.studentId])}
-                        <span
-                          class="prov"
-                          title="This tag came with face evidence"
+                        <Tooltip
+                          text={provenanceHelp(photo.tagSources[entry.studentId])}
+                          focusable
+                          underline
                         >
-                          {provenance(photo.tagSources[entry.studentId])}
-                        </span>
+                          <span class="prov">
+                            {provenance(photo.tagSources[entry.studentId])}
+                          </span>
+                        </Tooltip>
                       {/if}
                     </label>
                   </li>

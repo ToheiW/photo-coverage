@@ -2,6 +2,7 @@
   import { onMount, untrack } from "svelte";
   import Modal from "./Modal.svelte";
   import PictureField from "./PictureField.svelte";
+  import Tooltip from "./Tooltip.svelte";
   import {
     api,
     errorMessage,
@@ -9,6 +10,7 @@
     type Category,
   } from "$lib/api";
   import { semesters } from "$lib/semesters.svelte";
+  import { REPORT_CATEGORY_TOOLTIP } from "$lib/tooltipCopy";
   import { todayIso } from "$lib/utils";
 
   let {
@@ -120,7 +122,13 @@
     </label>
 
     <label class="field">
-      <span>Report category</span>
+      <Tooltip
+        text={`${REPORT_CATEGORY_TOOLTIP} Activities with no Report Category do not appear in Reports.`}
+        focusable
+        underline
+      >
+        <span>Report category</span>
+      </Tooltip>
       <select bind:value={categoryId}>
         <option value={null}>No category</option>
         {#each categories as category (category.id)}

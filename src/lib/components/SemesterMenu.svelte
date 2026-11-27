@@ -1,5 +1,6 @@
 <script lang="ts">
   import Modal from "./Modal.svelte";
+  import Tooltip from "./Tooltip.svelte";
   import { api, errorMessage, type Semester } from "$lib/api";
   import { semesters } from "$lib/semesters.svelte";
 
@@ -127,16 +128,22 @@
 <svelte:window onclick={outside} />
 
 <div class="picker" bind:this={menu}>
-  <button
-    type="button"
-    class="trigger"
-    aria-haspopup="listbox"
-    aria-expanded={open}
-    onclick={toggle}
+  <Tooltip
+    text={semesters.selectedId === null
+      ? "All semesters is for browsing Activities. Choose one Semester to use Reports."
+      : "The selected Semester scopes both Activities and Reports."}
   >
-    <span>{semesters.label}</span>
-    <span class="chevron" aria-hidden="true">▾</span>
-  </button>
+    <button
+      type="button"
+      class="trigger"
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      onclick={toggle}
+    >
+      <span>{semesters.label}</span>
+      <span class="chevron" aria-hidden="true">▾</span>
+    </button>
+  </Tooltip>
 
   {#if open}
     <div class="menu" role="listbox">
