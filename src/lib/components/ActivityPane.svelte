@@ -17,6 +17,7 @@
   import PhotoPile from "./PhotoPile.svelte";
   import PhotoSort from "./PhotoSort.svelte";
   import FaceTray from "./FaceTray.svelte";
+  import StatusNotice from "./StatusNotice.svelte";
   import Tooltip from "./Tooltip.svelte";
 
   let { activityId }: { activityId: number } = $props();
@@ -164,9 +165,10 @@
   {#if activity.exportError}
     <p class="banner-error">{activity.exportError}</p>
   {/if}
-  {#if activity.exportNotice}
-    <p class="banner-notice">{activity.exportNotice}</p>
-  {/if}
+  <StatusNotice
+    message={activity.exportNotice}
+    ondismiss={() => (activity.exportNotice = "")}
+  />
 
   <section class="coverage card">
     <div class="coverage-top">
@@ -240,9 +242,10 @@
       </div>
     </header>
 
-    {#if activity.notice}
-      <p class="banner-notice">{activity.notice}</p>
-    {/if}
+    <StatusNotice
+      message={activity.notice}
+      ondismiss={() => (activity.notice = "")}
+    />
 
     {#if activity.detail.roster.length === 0}
       <div class="empty roster-empty">
@@ -579,10 +582,6 @@
   .mode-toggle button.on {
     background: var(--accent-soft);
     color: var(--accent-dark);
-  }
-
-  .banner-notice {
-    margin: 0 0 0.5rem;
   }
 
   .people {
