@@ -1,0 +1,143 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Download and verify face models
+        run: |
+          mkdir -p tools/face-eval/models
+          curl -fL -o tools/face-eval/models/yunet.onnx \
+            https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+          curl -fL -o tools/face-eval/models/sface.onnx \
+            https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+          (
+            cd tools/face-eval/models
+            shasum -a 256 -c - <<'EOF'
+          8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4  yunet.onnx
+          0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79  sface.onnx
+          EOF
+          )
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run frontend and Rust checks
+        run: |
+          npm run check
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Apple Silicon app bundle
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles app
+
+      - name: Package release artifacts
+        id: package
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG}"
+          fi
+          VERSION="${TAG#v}"
+
+          BUNDLE_DIR="src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          APP_PATH="${BUNDLE_DIR}/Photo Coverage.app"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "Expected app bundle not found at ${APP_PATH}" >&2
+            exit 1
+          fi
+
+          for model in yunet.onnx sface.onnx; do
+            if [[ ! -f "${APP_PATH}/Contents/Resources/models/${model}" ]]; then
+              echo "Missing bundled model: ${model}" >&2
+              exit 1
+            fi
+          done
+
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+
+          mkdir -p dist
+          TAR_ASSET="dist/Photo-Coverage-aarch64.app.tar.gz"
+          DMG_ASSET="dist/Photo-Coverage-${VERSION}-aarch64.dmg"
+
+          tar -C "$BUNDLE_DIR" -czf "$TAR_ASSET" "Photo Coverage.app"
+
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          ditto "$APP_PATH" "${STAGE}/Photo Coverage.app"
+          ln -s /Applications "${STAGE}/Applications"
+          hdiutil create -volname "Photo Coverage" -srcfolder "$STAGE" -ov -format UDZO "$DMG_ASSET"
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=$(basename "$DMG_ASSET")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          DMG_NAME: ${{ steps.package.outputs.dmg_name }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          cat > "$NOTES_FILE" <<EOF
+          ## Install on macOS (Apple Silicon)
+
+          Everything is bundled inside the app (SQLite, ONNX Runtime, and face models) — nothing else to install.
+
+          ### Option 1: One-line install (no Gatekeeper prompt)
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/ToheiW/photo-coverage/main/get.sh | bash
+          \`\`\`
+
+          ### Option 2: Drag-and-drop installer (\`${DMG_NAME}\`)
+          1. Download **${DMG_NAME}** below, open it, and drag **Photo Coverage** into **Applications**.
+          2. Because this release is unsigned, on first launch macOS may block opening it:
+             - Click **Done** on the warning, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "Photo Coverage ${TAG}" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" dist/* --title "Photo Coverage ${TAG}" --notes-file "$NOTES_FILE"
+          fi
