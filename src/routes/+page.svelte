@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { api, errorMessage } from "$lib/api";
+  import { beginLaunch } from "$lib/launchPrompt";
   import ActivityForm from "$lib/components/ActivityForm.svelte";
   import StudentForm from "$lib/components/StudentForm.svelte";
 
@@ -13,16 +14,16 @@
 
   async function boot() {
     try {
-      const last = await api.getLastActivityId();
-      if (last) {
-        await goto(`/activities/${last}`, { replaceState: true });
-        return;
-      }
-      const activities = await api.listActivities(null);
+      const [activities, last] = await Promise.all([
+        api.listActivities(null),
+        api.getLastActivityId().catch(() => null),
+      ]);
       if (activities.length > 0) {
-        await goto(`/activities/${activities[0].id}`, { replaceState: true });
+        beginLaunch(last);
+        await goto("/activities", { replaceState: true });
         return;
       }
+      beginLaunch(null);
       studentCount = (await api.listStudents()).length;
     } catch (cause) {
       error = errorMessage(cause);

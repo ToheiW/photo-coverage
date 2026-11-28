@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import { api, mediaUrl, errorMessage, type ActivitySummary } from "$lib/api";
+  import { consumeLaunchActivityId } from "$lib/launchPrompt";
   import { formatDate, missingCount } from "$lib/utils";
   import CoverageBadge from "$lib/components/CoverageBadge.svelte";
   import ActivityForm from "$lib/components/ActivityForm.svelte";
+  import Toast from "$lib/components/Toast.svelte";
   import { semesters } from "$lib/semesters.svelte";
 
   let activities = $state<ActivitySummary[]>([]);
@@ -14,6 +17,8 @@
   let sort = $state<"date" | "name" | "missing">("date");
   let formOpen = $state(false);
   let searchInput = $state<HTMLInputElement | null>(null);
+  let pendingLaunchActivityId = consumeLaunchActivityId();
+  let launchToastActivity = $state<ActivitySummary | null>(null);
   let hasLoaded = false;
   let requestId = 0;
 
@@ -21,6 +26,7 @@
     const mine = ++requestId;
     if (hasLoaded) {
       reloading = true;
+      launchToastActivity = null;
     } else {
       loading = true;
     }
@@ -29,8 +35,17 @@
       if (mine !== requestId) return;
       activities = rows;
       error = "";
+      if (pendingLaunchActivityId !== null) {
+        const targetId = pendingLaunchActivityId;
+        pendingLaunchActivityId = null;
+        if (semesters.orphanCount === 0) {
+          launchToastActivity =
+            rows.find((activity) => activity.id === targetId) ?? null;
+        }
+      }
     } catch (cause) {
       if (mine !== requestId) return;
+      pendingLaunchActivityId = null;
       error = errorMessage(cause);
     } finally {
       if (mine === requestId) {
@@ -39,6 +54,17 @@
         reloading = false;
       }
     }
+  }
+
+  function dismissLaunchToast() {
+    launchToastActivity = null;
+  }
+
+  function openLastActivity() {
+    if (!launchToastActivity) return;
+    const id = launchToastActivity.id;
+    launchToastActivity = null;
+    void goto(`/activities/${id}`);
   }
 
   $effect(() => {
@@ -257,6 +283,15 @@
     }}
   />
 {/if}
+
+<Toast
+  message={launchToastActivity
+    ? `Last opened: ${launchToastActivity.name} · ${formatDate(launchToastActivity.date)}`
+    : ""}
+  actionLabel="Open"
+  onaction={openLastActivity}
+  ondismiss={dismissLaunchToast}
+/>
 
 <style>
   .actions {

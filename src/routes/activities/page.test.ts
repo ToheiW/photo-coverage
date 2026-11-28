@@ -4,10 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ActivitySummary, Semester } from "$lib/api";
 
+const gotoMock = vi.fn<(url: string) => Promise<void>>();
 const listActivitiesMock = vi.fn<
   (semesterId?: number | null) => Promise<ActivitySummary[]>
 >();
 const setSelectedSemesterMock = vi.fn<(id: number | null) => Promise<void>>();
+
+vi.mock("$app/navigation", () => ({
+  goto: (...args: [string]) => gotoMock(...args),
+}));
 
 vi.mock("$lib/api", () => ({
   api: {
@@ -21,6 +26,8 @@ vi.mock("$lib/api", () => ({
     cause instanceof Error ? cause.message : String(cause),
 }));
 
+import { beginLaunch, resetLaunchPrompt } from "$lib/launchPrompt";
+import { formatDate } from "$lib/utils";
 import { semesters } from "$lib/semesters.svelte";
 import ActivitiesPage from "./+page.svelte";
 
@@ -63,8 +70,10 @@ function makeActivity(
 }
 
 beforeEach(() => {
+  gotoMock.mockReset().mockResolvedValue(undefined);
   listActivitiesMock.mockReset();
   setSelectedSemesterMock.mockReset().mockResolvedValue(undefined);
+  resetLaunchPrompt();
   semesters.semesters = [SPRING, FALL];
   semesters.selectedId = SPRING.id;
   semesters.loaded = true;
@@ -305,5 +314,131 @@ describe("Activities page", () => {
     await screen.findByText("Autumn Harvest");
     expect(screen.queryByText("Spring Picnic")).toBeNull();
     expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("shows a launch toast for the last-opened activity in the selected semester and navigates on Open", async () => {
+    beginLaunch(2);
+    listActivitiesMock.mockResolvedValue([
+      makeActivity(1, "Reading Circle", { date: "2026-03-10" }),
+      makeActivity(2, "Sports Day", { date: "2026-03-15" }),
+    ]);
+
+    render(ActivitiesPage);
+    await screen.findByText("Sports Day");
+
+    const toast = screen.getByRole("status");
+    const expectedText = `Last opened: Sports Day · ${formatDate("2026-03-15")}`;
+    expect(toast.textContent).toContain(expectedText);
+
+    await fireEvent.click(within(toast).getByRole("button", { name: "Open" }));
+    expect(gotoMock).toHaveBeenCalledWith("/activities/2");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows the launch toast when All semesters is selected", async () => {
+    semesters.selectedId = null;
+    beginLaunch(5);
+    listActivitiesMock.mockResolvedValue([
+      makeActivity(5, "Autumn Harvest", {
+        date: "2026-10-08",
+        semesterId: FALL.id,
+        semesterName: FALL.name,
+      }),
+    ]);
+
+    render(ActivitiesPage);
+    await screen.findByText("Autumn Harvest");
+
+    const toast = screen.getByRole("status");
+    expect(toast.textContent).toContain(
+      `Last opened: Autumn Harvest · ${formatDate("2026-10-08")}`,
+    );
+  });
+
+  it("suppresses the launch toast when the last-opened activity is in a different semester or missing, even after switching semesters", async () => {
+    beginLaunch(99);
+    listActivitiesMock
+      .mockResolvedValueOnce([
+        makeActivity(1, "Reading Circle", { semesterId: SPRING.id }),
+      ])
+      .mockResolvedValueOnce([
+        makeActivity(99, "Fall Field Trip", {
+          semesterId: FALL.id,
+          semesterName: FALL.name,
+        }),
+      ]);
+
+    render(ActivitiesPage);
+    await screen.findByText("Reading Circle");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Switching to the semester that contains activity 99 must not resurrect the launch toast
+    semesters.selectedId = FALL.id;
+    await tick();
+    await screen.findByText("Fall Field Trip");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("dismisses the launch toast on close button, after 6 seconds, on semester switch, and never re-shows on remount", async () => {
+    // 1) Close button dismisses and remount does not re-show
+    beginLaunch(2);
+    listActivitiesMock.mockResolvedValue([
+      makeActivity(2, "Sports Day", { date: "2026-03-15" }),
+    ]);
+
+    render(ActivitiesPage);
+    await screen.findByText("Sports Day");
+    const toast1 = screen.getByRole("status");
+    await fireEvent.click(within(toast1).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).toBeNull();
+
+    cleanup();
+    render(ActivitiesPage);
+    await screen.findByText("Sports Day");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // 2) Auto-dismisses after 6 seconds
+    cleanup();
+    resetLaunchPrompt();
+    beginLaunch(2);
+    vi.useFakeTimers();
+    render(ActivitiesPage);
+    await vi.advanceTimersByTimeAsync(0);
+    await tick();
+    expect(screen.getByRole("status")).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(screen.getByRole("status")).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(screen.queryByRole("status")).toBeNull();
+    vi.useRealTimers();
+
+    // 3) Dismisses immediately when switching semesters
+    cleanup();
+    resetLaunchPrompt();
+    beginLaunch(2);
+    let resolveSecond!: (rows: ActivitySummary[]) => void;
+    listActivitiesMock
+      .mockResolvedValueOnce([
+        makeActivity(2, "Sports Day", { date: "2026-03-15" }),
+      ])
+      .mockImplementationOnce(
+        () =>
+          new Promise<ActivitySummary[]>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    render(ActivitiesPage);
+    await screen.findByText("Sports Day");
+    expect(screen.getByRole("status")).toBeTruthy();
+
+    semesters.selectedId = FALL.id;
+    await tick();
+    expect(screen.queryByRole("status")).toBeNull();
+
+    resolveSecond([]);
+    await tick();
   });
 });

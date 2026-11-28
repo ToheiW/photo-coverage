@@ -94,7 +94,6 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 ## Screens and Behaviour
 
 ### Main view (activity screen)
-- Opens to the last-opened activity by default.
 - Checklist of roster rows: student name, picture, photo count, ticked state.
 - Coverage line, e.g. "14 of 18 photographed".
 - Filter to show only students with no photos yet.
@@ -159,6 +158,7 @@ Rust + SQLite (`src-tauri`) is the single source of truth for all data. TypeScri
 ### Opening
 - The top bar appears immediately; the content area shows a plain "Loading…" until the first query returns.
 - If activities exist with no semester, one dialog asks for the semester name before anything else is usable.
+- When at least one activity exists, the app opens to Browse activities with a brief bottom toast to open the last-opened activity if it belongs to the selected semester (or any semester under "All semesters"); when zero activities exist, it shows the welcome screen.
 
 ## Build Slices
 
@@ -178,7 +178,7 @@ Each slice is independently runnable and leaves the app usable.
 - Images reach the webview through the app's own `preview://` protocol: non-HEIC files are sent as they are, and HEIC is converted once through the platform decoder into a display-sized JPEG because WebKit cannot render the raw container. Photo files remain path references, never copies (ADR 0005).
 - The conversion caches — one for display previews, one for face decoding — are derived and disposable. They are swept after 30 days; a pruned entry is regenerated on demand.
 - Analysis starts after a short delay (900 ms) when an activity is first opened, so previews load before analysis competes for CPU and disk. Adding photos starts it immediately.
-- "Last opened activity" is a single persisted setting (one key in the database, read on startup).
+- "Last opened activity" is a single persisted setting (one key in the database, read on startup for the launch toast).
 - The selected semester is one persisted setting: a semester id, or "all".
 - Report selections are photo rows keyed by student and photo; their activity and semester are read through the photo, so an activity's semester change carries them along.
 - Rust owns all reads and writes; the frontend treats query results as read-only projections.
