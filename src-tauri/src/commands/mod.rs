@@ -7,6 +7,7 @@ pub(crate) mod reports;
 pub(crate) mod semesters;
 pub(crate) mod settings;
 pub(crate) mod students;
+pub(crate) mod unassigned;
 pub(crate) mod vault;
 
 use crate::vault::OpenedVault;

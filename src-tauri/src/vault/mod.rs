@@ -3,6 +3,7 @@ pub mod intake;
 pub mod media;
 pub mod migration;
 pub mod photos;
+pub mod unassigned;
 
 use crate::{backup, db};
 use rusqlite::Connection;

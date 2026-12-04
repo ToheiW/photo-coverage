@@ -123,6 +123,13 @@ export interface Photo {
   exists: boolean;
 }
 
+export interface UnassignedPhoto {
+  id: number;
+  path: string;
+  fileName: string;
+  exists: boolean;
+}
+
 export interface FaceBox {
   x: number;
   y: number;
@@ -467,6 +474,13 @@ export const api = {
   trashInboxItems: (relativePaths: string[]) =>
     invoke<number>("trash_inbox_items", { relativePaths }),
   takePendingDockDrops: () => invoke<string[]>("take_pending_dock_drops"),
+
+  listUnassignedPhotos: () =>
+    invoke<UnassignedPhoto[]>("list_unassigned_photos"),
+  assignPhotosToActivity: (photoIds: number[], activityId: number) =>
+    invoke<number>("assign_photos_to_activity", { photoIds, activityId }),
+  trashPhotos: (photoIds: number[]) =>
+    invoke<number>("trash_photos", { photoIds }),
 };
 
 /// Photos are served by the app itself so HEIC can be converted on the way to
