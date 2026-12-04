@@ -69,8 +69,8 @@ The faces one child has taught the matcher: every accepted face tag, deduplicate
 _Avoid_: training set, profile, model
 
 **Enrolment face**:
-A face added directly to a child's **Reference gallery** from a chosen photo whose original file remains in its current location.
-_Avoid_: profile photo, copied reference, training photo
+A face added directly to a child's **Reference gallery** from a chosen photo, whose managed copy lives inside the **Vault** and is removed on **Forget face data**.
+_Avoid_: profile photo, training photo
 
 **Similarity score**:
 A numeric comparison between a face and a child's **Reference gallery** that measures resemblance, not the probability that the child is the correct match.
@@ -106,6 +106,18 @@ _Avoid_: erase, purge, wipe
 
 **Live database**:
 The single database the app reads and writes while running; the source of truth that a restore replaces.
+
+**Vault**:
+The single folder the teacher chooses to hold the **Live database**, the **Inbox**, and all managed photos owned by the app.
+_Avoid_: library, workspace, data folder
+
+**Inbox**:
+The staging area inside the **Vault** holding newly dropped photos that have not been reviewed yet. Files stay out of the **Live database** until filed to an activity or **Unassigned**, or discarded.
+_Avoid_: queue, review queue, import folder, unsorted
+
+**Unassigned**:
+Managed photos inside the **Vault** that have been filed out of the **Inbox** without an activity. They carry no student tags, face data, or **Report selections** until assigned to an activity.
+_Avoid_: unfiled, unsorted, loose, pool, inbox
 
 **Snapshot**:
 The act of writing a backup at a point in time. A backup is the file; a snapshot is the act.
