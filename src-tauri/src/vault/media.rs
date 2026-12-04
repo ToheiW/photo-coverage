@@ -1,7 +1,7 @@
 use crate::db;
 use crate::models::Student;
-use crate::reports;
 use crate::vault::intake::{copy_and_verify, sanitize_filename};
+use crate::vault::photos::unassign_photos_in_tx;
 use crate::vault::{resolve_path, to_vault_relative, OpenedVault, ASSETS_DIR_NAME};
 use rusqlite::{params, OptionalExtension};
 use std::fs;
@@ -409,8 +409,12 @@ pub fn update_activity(
 }
 
 pub fn delete_activity(vault: &mut OpenedVault, id: i64) -> Result<(), String> {
-    let old_cover: Option<String> = vault
+    let tx = vault
         .conn
+        .transaction()
+        .map_err(|error| error.to_string())?;
+
+    let old_cover: Option<String> = tx
         .query_row(
             "SELECT picture_path FROM activities WHERE id = ?1",
             params![id],
@@ -421,8 +425,7 @@ pub fn delete_activity(vault: &mut OpenedVault, id: i64) -> Result<(), String> {
         .flatten();
 
     let photo_ids: Vec<i64> = {
-        let mut stmt = vault
-            .conn
+        let mut stmt = tx
             .prepare("SELECT id FROM photos WHERE activity_id = ?1")
             .map_err(|error| error.to_string())?;
         let rows = stmt
@@ -431,11 +434,15 @@ pub fn delete_activity(vault: &mut OpenedVault, id: i64) -> Result<(), String> {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|error| error.to_string())?
     };
-    reports::forget_photos(&vault.conn, &photo_ids)?;
-    vault
-        .conn
-        .execute("DELETE FROM activities WHERE id = ?1", params![id])
+
+    // Move all of the activity's photos safely to Unassigned (clearing their
+    // Report selections with notice, activity tags, faces, and face state)
+    // without touching any photo files on disk.
+    unassign_photos_in_tx(&tx, &photo_ids)?;
+
+    tx.execute("DELETE FROM activities WHERE id = ?1", params![id])
         .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
 
     if let Some(cover) = old_cover {
         remove_managed_media(&vault.root, &cover);
@@ -446,6 +453,7 @@ pub fn delete_activity(vault: &mut OpenedVault, id: i64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reports;
     use crate::vault::init_new_vault;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1002,6 +1010,161 @@ mod tests {
             .unwrap()
             .collect();
         assert_eq!(cover_dirs.len(), 1);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn delete_activity_moves_all_photos_to_unassigned_clearing_tags_faces_and_reports_without_deleting_photo_files() {
+        let root = scratch_dir("delete-activity-safe");
+        let mut vault = init_new_vault(&root.join("app-data"), &root.join("Vault")).unwrap();
+
+        vault
+            .conn
+            .execute("INSERT INTO semesters (name) VALUES ('Spring 2026')", [])
+            .unwrap();
+        let sem = vault.conn.last_insert_rowid();
+        let english: i64 = vault
+            .conn
+            .query_row("SELECT id FROM categories WHERE name = 'English'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let ada = create_student(&mut vault, "Ada", None).unwrap();
+
+        let ext = root.join("Downloads");
+        fs::create_dir_all(&ext).unwrap();
+        let cover_src = ext.join("cover.jpg");
+        fs::write(&cover_src, b"cover-bytes").unwrap();
+
+        let activity_id = create_activity(
+            &mut vault,
+            "Poetry",
+            None,
+            Some(&cover_src.to_string_lossy()),
+            "2026-09-10",
+            sem,
+            Some(english),
+        )
+        .unwrap();
+        let cover_stored: String = vault
+            .conn
+            .query_row(
+                "SELECT picture_path FROM activities WHERE id = ?1",
+                params![activity_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let cover_abs = vault.resolve(&cover_stored);
+        assert!(cover_abs.is_file());
+
+        // Add two managed photos to the activity, with tags, faces, face_state, and a Report selection.
+        let mut photo_files = Vec::new();
+        let mut photo_ids = Vec::new();
+        for idx in 1..=2 {
+            vault
+                .conn
+                .execute(
+                    "INSERT INTO photos (activity_id, path, face_state, unreadable_reason, analysed_model)
+                     VALUES (?1, ?2, 'analysed', 'stale', ?3)",
+                    params![activity_id, format!("pending-{idx}"), crate::faces::MODEL_ID],
+                )
+                .unwrap();
+            let pid = vault.conn.last_insert_rowid();
+            let rel = format!("assets/photos/{pid}/shot-{idx}.jpg");
+            let abs = vault.resolve(&rel);
+            fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            fs::write(&abs, format!("shot-bytes-{idx}")).unwrap();
+            vault
+                .conn
+                .execute("UPDATE photos SET path = ?1 WHERE id = ?2", params![&rel, pid])
+                .unwrap();
+            vault
+                .conn
+                .execute(
+                    "INSERT INTO faces (photo_id, student_id, box_x, box_y, box_w, box_h, score, matched_student_id, model)
+                     VALUES (?1, NULL, 0.1, 0.1, 0.2, 0.2, 0.9, ?2, ?3)",
+                    params![pid, ada.id, crate::faces::MODEL_ID],
+                )
+                .unwrap();
+            let fid = vault.conn.last_insert_rowid();
+            vault
+                .conn
+                .execute(
+                    "INSERT INTO photo_tags (photo_id, student_id, face_id, source) VALUES (?1, ?2, ?3, ?4)",
+                    params![pid, ada.id, fid, crate::faces::FACE_CHIP],
+                )
+                .unwrap();
+            photo_ids.push(pid);
+            photo_files.push((rel, abs));
+        }
+
+        reports::select(&vault.conn, ada.id, photo_ids[0], false).unwrap();
+        reports::set_done(&vault.conn, ada.id, sem, true).unwrap();
+
+        delete_activity(&mut vault, activity_id).unwrap();
+
+        // Activity row deleted and managed cover cleaned up.
+        let act_exists: bool = vault
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
+                params![activity_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!act_exists);
+        assert!(!cover_abs.exists());
+
+        // Every activity photo stays in DB as Unassigned with clean tags/faces/state and intact file on disk.
+        for (idx, (&pid, (rel, abs))) in photo_ids.iter().zip(photo_files.iter()).enumerate() {
+            assert!(abs.is_file(), "photo file must not be deleted or trashed");
+            assert_eq!(
+                fs::read(abs).unwrap(),
+                format!("shot-bytes-{}", idx + 1).into_bytes()
+            );
+            let (act_id, stored, face_state, unreadable, model): (
+                Option<i64>,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = vault
+                .conn
+                .query_row(
+                    "SELECT activity_id, path, face_state, unreadable_reason, analysed_model FROM photos WHERE id = ?1",
+                    params![pid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .unwrap();
+            assert_eq!(act_id, None);
+            assert_eq!(&stored, rel);
+            assert_eq!(face_state, None);
+            assert_eq!(unreadable, None);
+            assert_eq!(model, None);
+
+            let tags: i64 = vault
+                .conn
+                .query_row("SELECT COUNT(*) FROM photo_tags WHERE photo_id = ?1", params![pid], |r| r.get(0))
+                .unwrap();
+            let faces_left: i64 = vault
+                .conn
+                .query_row("SELECT COUNT(*) FROM faces WHERE photo_id = ?1", params![pid], |r| r.get(0))
+                .unwrap();
+            let sels: i64 = vault
+                .conn
+                .query_row("SELECT COUNT(*) FROM report_selections WHERE photo_id = ?1", params![pid], |r| r.get(0))
+                .unwrap();
+            assert_eq!(tags, 0);
+            assert_eq!(faces_left, 0);
+            assert_eq!(sels, 0);
+        }
+
+        // Report Done cleared and notice recorded.
+        assert!(!reports::state(&vault.conn, ada.id, sem).unwrap().done);
+        let notices = reports::notices(&vault.conn).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("Ada"), "{}", notices[0]);
 
         fs::remove_dir_all(&root).unwrap();
     }

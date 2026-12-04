@@ -2,7 +2,6 @@ use crate::coverage;
 use crate::db;
 use crate::export;
 use crate::models::Photo;
-use crate::reports;
 use crate::vault::intake::{self, VerifiedOriginals};
 use crate::vault::TrashAdapter;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -135,12 +134,34 @@ pub async fn trash_import_originals(app: AppHandle, paths: Vec<String>) -> CmdRe
 }
 
 #[tauri::command]
-pub fn remove_photo(state: State<'_, Db>, id: i64) -> CmdResult<()> {
-    let conn = lock(&state)?;
-    reports::forget_photos(&conn, &[id])?;
-    conn.execute("DELETE FROM photos WHERE id = ?1", params![id])
-        .map_err(sql_err)?;
-    Ok(())
+pub async fn trash_photo(app: AppHandle, id: i64) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_state = app.state::<Db>();
+        let trash = app.state::<Arc<dyn TrashAdapter>>();
+        let mut guard = lock(&db_state)?;
+        crate::vault::photos::trash_photo(guard.vault_mut(), id, trash.as_ref())
+    })
+    .await
+    .map_err(|error| format!("Could not move photo to Trash: {error}"))?
+}
+
+#[tauri::command]
+pub fn move_photos_to_activity(
+    state: State<'_, Db>,
+    photo_ids: Vec<i64>,
+    activity_id: i64,
+) -> CmdResult<usize> {
+    let mut guard = lock(&state)?;
+    crate::vault::photos::move_photos_to_activity(guard.vault_mut(), &photo_ids, activity_id)
+}
+
+#[tauri::command]
+pub fn move_photos_to_unassigned(
+    state: State<'_, Db>,
+    photo_ids: Vec<i64>,
+) -> CmdResult<usize> {
+    let mut guard = lock(&state)?;
+    crate::vault::photos::move_photos_to_unassigned(guard.vault_mut(), &photo_ids)
 }
 
 #[tauri::command]

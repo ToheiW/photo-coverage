@@ -452,8 +452,10 @@
   {#if deleteOpen}
     <Modal title="Delete activity?" onclose={() => (deleteOpen = false)}>
       <p class="muted delete-copy">
-        Deleting “{activity.detail.activity.name}” also removes its roster and
-        the list of photos attached to it. Photo files on disk are left untouched.
+        Deleting “{activity.detail.activity.name}” removes its Roster and clears
+        activity tags, face data, and Report selections on its photos. All of
+        its photos will be moved safely to Unassigned in your Vault and will not
+        be sent to Trash.
       </p>
       <div class="delete-actions">
         <button type="button" class="btn" onclick={() => (deleteOpen = false)}>

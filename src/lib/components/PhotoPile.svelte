@@ -8,8 +8,12 @@
     type Photo,
     type RosterEntry,
   } from "$lib/api";
+  import ActivityPickerModal, {
+    type PickedActivity,
+  } from "./ActivityPickerModal.svelte";
   import PhotoLightbox, { type LightboxItem } from "./PhotoLightbox.svelte";
   import PhotoThumb from "./PhotoThumb.svelte";
+  import Toast from "./Toast.svelte";
   import Tooltip from "./Tooltip.svelte";
   import { taggedNames, taggedStudentIds } from "$lib/utils";
 
@@ -33,6 +37,8 @@
 
   let filter = $state<PileFilter>("all");
   let openTaggerId = $state<number | null>(null);
+  let openMenuId = $state<number | null>(null);
+  let movingPhoto = $state<Photo | null>(null);
   let taggerPlacement = $state<"up" | "down">("up");
   let taggerQuery = $state("");
   let taggerSearchInput = $state<HTMLInputElement | null>(null);
@@ -92,6 +98,12 @@
     ) {
       closeTagger();
     }
+    if (
+      openMenuId !== null &&
+      !visiblePhotos.some((photo) => photo.id === openMenuId)
+    ) {
+      openMenuId = null;
+    }
   });
 
   function closeTagger() {
@@ -99,7 +111,17 @@
     taggerQuery = "";
   }
 
+  function toggleMenu(photoId: number) {
+    if (openMenuId === photoId) {
+      openMenuId = null;
+      return;
+    }
+    closeTagger();
+    openMenuId = photoId;
+  }
+
   function toggleTagger(photoId: number, trigger: HTMLElement) {
+    openMenuId = null;
     if (openTaggerId === photoId) {
       closeTagger();
       return;
@@ -119,19 +141,37 @@
   }
 
   function handleWindowClick(event: MouseEvent) {
-    if (openTaggerId === null) return;
-    if (
-      event.target instanceof Element &&
-      event.target.closest(`[data-tagger-id="${openTaggerId}"]`)
-    ) {
-      return;
+    if (openTaggerId !== null) {
+      if (
+        !(
+          event.target instanceof Element &&
+          event.target.closest(`[data-tagger-id="${openTaggerId}"]`)
+        )
+      ) {
+        closeTagger();
+      }
     }
-    closeTagger();
+    if (openMenuId !== null) {
+      if (
+        !(
+          event.target instanceof Element &&
+          event.target.closest(`[data-photo-menu-id="${openMenuId}"]`)
+        )
+      ) {
+        openMenuId = null;
+      }
+    }
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (openTaggerId === null || lightboxIndex !== null) return;
+    if (lightboxIndex !== null || movingPhoto !== null) return;
     if (event.key !== "Escape") return;
+    if (openMenuId !== null) {
+      event.preventDefault();
+      openMenuId = null;
+      return;
+    }
+    if (openTaggerId === null) return;
     event.preventDefault();
     closeTagger();
   }
@@ -175,6 +215,7 @@
   let copiedId = $state<number | null>(null);
   let lightboxIndex = $state<number | null>(null);
   let message = $state("");
+  let toastMessage = $state("");
 
   let lightboxItems = $derived<LightboxItem[]>(
     visiblePhotos.map((photo) => ({
@@ -185,22 +226,6 @@
       taggedNames: taggedNames(photo, roster),
     })),
   );
-  let undo = $state<{
-    activityId: number;
-    path: string;
-    fileName: string;
-    taggedIds: number[];
-  } | null>(null);
-  let undoing = $state(false);
-  let undoTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function clearUndo() {
-    if (undoTimer) clearTimeout(undoTimer);
-    undoTimer = null;
-    undo = null;
-  }
-
-  onDestroy(clearUndo);
 
   async function reveal(photo: Photo) {
     message = "";
@@ -228,53 +253,43 @@
     }
   }
 
-  async function remove(photo: Photo) {
+  function openMovePicker(photo: Photo) {
+    openMenuId = null;
     message = "";
-    const snapshot = {
-      activityId: photo.activityId,
-      path: photo.path,
-      fileName: photo.fileName,
-      taggedIds: taggedStudentIds(photo),
-    };
+    movingPhoto = photo;
+  }
+
+  async function moveToActivity(target: PickedActivity) {
+    if (!movingPhoto) return;
+    const photo = movingPhoto;
+    message = "";
+    await api.movePhotosToActivity([photo.id], target.id);
+    movingPhoto = null;
+    toastMessage = `Moved ${photo.fileName} to ${target.name}.`;
+    onchanged();
+  }
+
+  async function moveToUnassigned(photo: Photo) {
+    openMenuId = null;
+    message = "";
     try {
-      await api.removePhoto(photo.id);
-      clearUndo();
-      undo = snapshot;
-      undoTimer = setTimeout(() => {
-        undo = null;
-        undoTimer = null;
-      }, 6000);
+      await api.movePhotosToUnassigned([photo.id]);
+      toastMessage = `Moved ${photo.fileName} to Unassigned.`;
       onchanged();
     } catch (cause) {
       message = errorMessage(cause);
     }
   }
 
-  async function restoreRemoved() {
-    if (!undo) return;
-    const snapshot = undo;
-    undoing = true;
+  async function moveToTrash(photo: Photo) {
+    openMenuId = null;
     message = "";
     try {
-      const outcome = await api.addPhotos(snapshot.activityId, [snapshot.path]);
-      const restored =
-        outcome.photos.find((photo) => photo.path === snapshot.path) ??
-        (outcome.added > 0 ? outcome.photos[0] : undefined);
-      if (!restored) {
-        message =
-          "That file has moved or been deleted, so it could not be put back.";
-        clearUndo();
-        return;
-      }
-      if (snapshot.taggedIds.length > 0) {
-        await api.setPhotoTags(restored.id, snapshot.taggedIds);
-      }
-      clearUndo();
+      await api.trashPhoto(photo.id);
+      toastMessage = `Moved ${photo.fileName} to Trash.`;
       onchanged();
     } catch (cause) {
       message = errorMessage(cause);
-    } finally {
-      undoing = false;
     }
   }
 
@@ -409,24 +424,56 @@
         class:flash={flash === photo.id}
         id={`photo-${photo.id}`}
       >
-        <div class="image-wrap">
-          <PhotoThumb {photo} onclick={() => (lightboxIndex = idx)} />
-          <div class="overlay">
-            <button type="button" class="chip" onclick={() => reveal(photo)}>
-              Reveal
-            </button>
-            <button type="button" class="chip" onclick={() => copy(photo)}>
-              {copiedId === photo.id ? "Copied" : "Copy"}
-            </button>
-            <button
-              type="button"
-              class="chip remove"
-              title="Remove from this activity (the file stays where it is)"
-              onclick={() => remove(photo)}
-            >
-              ✕
-            </button>
+        <div class="media-box" data-photo-menu-id={photo.id}>
+          <div class="image-wrap">
+            <PhotoThumb {photo} onclick={() => (lightboxIndex = idx)} />
+            <div class="overlay" class:menu-open={openMenuId === photo.id}>
+              <button type="button" class="chip" onclick={() => reveal(photo)}>
+                Reveal
+              </button>
+              <button type="button" class="chip" onclick={() => copy(photo)}>
+                {copiedId === photo.id ? "Copied" : "Copy"}
+              </button>
+              <button
+                type="button"
+                class="chip more"
+                aria-label={`Photo actions for ${photo.fileName}`}
+                aria-haspopup="menu"
+                aria-expanded={openMenuId === photo.id}
+                onclick={() => toggleMenu(photo.id)}
+              >
+                ⋯
+              </button>
+            </div>
           </div>
+          {#if openMenuId === photo.id}
+            <div class="photo-menu" role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                class="photo-menu-item"
+                onclick={() => openMovePicker(photo)}
+              >
+                Move to activity…
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="photo-menu-item"
+                onclick={() => moveToUnassigned(photo)}
+              >
+                Move to Unassigned
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                class="photo-menu-item danger"
+                onclick={() => moveToTrash(photo)}
+              >
+                Move to Trash
+              </button>
+            </div>
+          {/if}
         </div>
         <figcaption>
           {#if (byPhoto.get(photo.id) ?? []).length > 0}
@@ -543,19 +590,17 @@
   />
 {/if}
 
-{#if undo}
-  <div class="toast" role="status">
-    <span>Removed {undo.fileName}.</span>
-    <button
-      type="button"
-      class="undo"
-      onclick={restoreRemoved}
-      disabled={undoing}
-    >
-      {undoing ? "Undoing…" : "Undo"}
-    </button>
-  </div>
+{#if movingPhoto}
+  <ActivityPickerModal
+    title="Move to activity"
+    subtitle={movingPhoto.fileName}
+    excludeActivityId={movingPhoto.activityId}
+    onselect={moveToActivity}
+    onclose={() => (movingPhoto = null)}
+  />
 {/if}
+
+<Toast message={toastMessage} ondismiss={() => (toastMessage = "")} />
 
 <style>
   .filter-bar {
@@ -604,6 +649,10 @@
     border-radius: 12px;
   }
 
+  .media-box {
+    position: relative;
+  }
+
   .image-wrap {
     position: relative;
     aspect-ratio: 4 / 3;
@@ -622,7 +671,8 @@
   }
 
   .image-wrap:hover .overlay,
-  .overlay:focus-within {
+  .overlay:focus-within,
+  .overlay.menu-open {
     opacity: 1;
   }
 
@@ -641,8 +691,51 @@
     background: rgba(28, 31, 26, 0.95);
   }
 
-  .chip.remove {
-    background: rgba(171, 67, 43, 0.9);
+  .chip.more {
+    padding: 0.22rem 0.48rem;
+    letter-spacing: 0.04em;
+  }
+
+  .photo-menu {
+    position: absolute;
+    z-index: 10;
+    right: 0.35rem;
+    top: calc(100% - 0.15rem);
+    min-width: 10.5rem;
+    padding: 0.25rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    box-shadow: 0 8px 22px rgba(28, 31, 26, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .photo-menu-item {
+    border: none;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.76rem;
+    font-weight: 500;
+    text-align: left;
+    padding: 0.36rem 0.55rem;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .photo-menu-item:hover {
+    background: #f1ece0;
+  }
+
+  .photo-menu-item.danger {
+    color: var(--danger);
+  }
+
+  .photo-menu-item.danger:hover {
+    background: var(--danger-soft, rgba(171, 67, 43, 0.12));
   }
 
   figcaption {
@@ -840,50 +933,5 @@
 
   .pile-empty {
     padding: 2rem 1.5rem;
-  }
-
-  .toast {
-    position: fixed;
-    left: 50%;
-    bottom: 1.4rem;
-    transform: translateX(-50%);
-    z-index: 60;
-    display: flex;
-    align-items: center;
-    gap: 0.9rem;
-    padding: 0.6rem 0.75rem 0.6rem 1rem;
-    background: #22261f;
-    color: #fff;
-    border-radius: 12px;
-    box-shadow: 0 10px 28px rgba(28, 31, 26, 0.3);
-    font-size: 0.85rem;
-    animation: toast-in var(--motion) var(--ease);
-  }
-
-  @keyframes toast-in {
-    from {
-      opacity: 0;
-      transform: translate(-50%, 8px);
-    }
-  }
-
-  .undo {
-    border: none;
-    background: rgba(255, 255, 255, 0.16);
-    color: #fff;
-    font-size: 0.8rem;
-    font-weight: 700;
-    padding: 0.28rem 0.7rem;
-    border-radius: 8px;
-    cursor: pointer;
-  }
-
-  .undo:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.26);
-  }
-
-  .undo:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
   }
 </style>

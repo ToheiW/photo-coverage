@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   exportCoverage: vi.fn(),
   addPhotos: vi.fn(),
   trashImportOriginals: vi.fn(),
+  deleteActivity: vi.fn(),
   startFaceAnalysis: vi.fn(),
   saveDialog: vi.fn(),
   openDialog: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock("$lib/api", async () => {
       exportCoverage: mocks.exportCoverage,
       addPhotos: mocks.addPhotos,
       trashImportOriginals: mocks.trashImportOriginals,
+      deleteActivity: mocks.deleteActivity,
       startFaceAnalysis: mocks.startFaceAnalysis,
     },
   };
@@ -333,5 +335,27 @@ describe("ActivityPane keyboard shortcuts", () => {
 
     await fireEvent.keyDown(window, { key: "m" });
     expect(onlyMissingBtn.classList.contains("primary")).toBe(true);
+  });
+});
+
+describe("ActivityPane delete activity confirmation", () => {
+  it("explains that the activity's photos will be moved safely to Unassigned and deletes on confirmation", async () => {
+    mocks.deleteActivity.mockResolvedValue(undefined);
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const deleteBtn = await screen.findByRole("button", { name: "Delete" });
+    await fireEvent.click(deleteBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "Delete activity?" });
+    expect(dialog.textContent).toContain("Clay sculpting");
+    expect(dialog.textContent).toContain("Unassigned");
+    expect(dialog.textContent).not.toContain("Photo files on disk are left untouched.");
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Delete activity" }),
+    );
+
+    expect(mocks.deleteActivity).toHaveBeenCalledWith(1);
+    expect(mocks.goto).toHaveBeenCalledWith("/activities");
   });
 });

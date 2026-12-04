@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   revealItemInDir: vi.fn(),
   copyPhotoToClipboard: vi.fn(),
   setPhotoTags: vi.fn(),
+  listActivities: vi.fn(),
+  movePhotosToActivity: vi.fn(),
+  movePhotosToUnassigned: vi.fn(),
+  trashPhoto: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -26,6 +30,10 @@ vi.mock("$lib/api", async () => {
       ...actual.api,
       copyPhotoToClipboard: mocks.copyPhotoToClipboard,
       setPhotoTags: mocks.setPhotoTags,
+      listActivities: mocks.listActivities,
+      movePhotosToActivity: mocks.movePhotosToActivity,
+      movePhotosToUnassigned: mocks.movePhotosToUnassigned,
+      trashPhoto: mocks.trashPhoto,
     },
   };
 });
@@ -403,5 +411,122 @@ describe("PhotoPile controlled tagger popover", () => {
     const checkboxes = screen.getAllByRole("checkbox");
     expect(checkboxes).toHaveLength(1);
     expect(screen.getByLabelText("Zoe Alvarez")).toBeTruthy();
+  });
+});
+
+describe("PhotoPile move, unassign, and trash actions", () => {
+  it("offers Move to activity…, Move to Unassigned, and Move to Trash per photo and excludes the current activity in the picker", async () => {
+    mocks.listActivities.mockResolvedValue([
+      {
+        id: 5,
+        name: "Current Activity",
+        description: null,
+        picturePath: null,
+        date: "2026-09-01",
+        semesterId: 1,
+        semesterName: "Autumn 2026",
+        categoryId: 1,
+        categoryName: "Art",
+        rosterCount: 2,
+        photographedCount: 1,
+        missingStudents: ["Noah Patel"],
+      },
+      {
+        id: 8,
+        name: "Music Class",
+        description: null,
+        picturePath: null,
+        date: "2026-09-03",
+        semesterId: 1,
+        semesterName: "Autumn 2026",
+        categoryId: 2,
+        categoryName: "IB",
+        rosterCount: 3,
+        photographedCount: 2,
+        missingStudents: [],
+      },
+    ]);
+    mocks.movePhotosToActivity.mockResolvedValue(1);
+    const onchanged = vi.fn();
+
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged,
+    });
+
+    // Old reference-only remove button is gone.
+    expect(
+      screen.queryByTitle("Remove from this activity (the file stays where it is)"),
+    ).toBeNull();
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Photo actions for first.jpg" }),
+    );
+    expect(
+      screen.getByRole("menuitem", { name: "Move to activity…" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Move to Unassigned" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Move to Trash" }),
+    ).toBeTruthy();
+
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "Move to activity…" }),
+    );
+
+    // Picker excludes current activity (id=5) and shows destination activity (id=8).
+    const destBtn = await screen.findByRole("button", { name: /Music Class/ });
+    expect(screen.queryByRole("button", { name: /Current Activity/ })).toBeNull();
+
+    await fireEvent.click(destBtn);
+
+    expect(mocks.movePhotosToActivity).toHaveBeenCalledWith([101], 8);
+    expect(onchanged).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("moves a photo to Unassigned and refreshes the pile", async () => {
+    mocks.movePhotosToUnassigned.mockResolvedValue(1);
+    const onchanged = vi.fn();
+
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged,
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Photo actions for first.jpg" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "Move to Unassigned" }),
+    );
+
+    expect(mocks.movePhotosToUnassigned).toHaveBeenCalledWith([101]);
+    expect(onchanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves a photo to OS Trash via trashPhoto and refreshes the pile", async () => {
+    mocks.trashPhoto.mockResolvedValue(undefined);
+    const onchanged = vi.fn();
+
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged,
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Photo actions for second.jpg" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("menuitem", { name: "Move to Trash" }),
+    );
+
+    expect(mocks.trashPhoto).toHaveBeenCalledWith(102);
+    expect(onchanged).toHaveBeenCalledTimes(1);
   });
 });

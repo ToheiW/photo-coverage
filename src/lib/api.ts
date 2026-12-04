@@ -332,7 +332,11 @@ export const api = {
     invoke<ImportPhotosOutcome>("add_photos", { activityId, paths }),
   trashImportOriginals: (paths: string[]) =>
     invoke<number>("trash_import_originals", { paths }),
-  removePhoto: (id: number) => invoke<void>("remove_photo", { id }),
+  trashPhoto: (id: number) => invoke<void>("trash_photo", { id }),
+  movePhotosToActivity: (photoIds: number[], activityId: number) =>
+    invoke<number>("move_photos_to_activity", { photoIds, activityId }),
+  movePhotosToUnassigned: (photoIds: number[]) =>
+    invoke<number>("move_photos_to_unassigned", { photoIds }),
   setPhotoTags: (id: number, studentIds: number[]) =>
     invoke<void>("set_photo_tags", { id, studentIds }),
   applyTagCounts: (activityId: number) =>
