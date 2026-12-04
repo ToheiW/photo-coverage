@@ -124,13 +124,22 @@ pub fn run() {
                     let pre_migration = data_dir.join("pre-migration");
                     match vault::open_existing_vault(&data_dir, &vault_path, Some(&pre_migration)) {
                         Ok(opened) => {
-                            db::invalidate_stale_face_models(&opened.conn, faces::MODEL_ID)?;
-                            restore_window_frame(app.handle(), &opened.conn);
-                            commands::vault::schedule_daily_backup(
-                                app.handle(),
-                                opened.db_path.clone(),
-                            );
-                            Some(opened)
+                            if vault::migration::pending_migration_count_if_in_progress(
+                                &opened.conn,
+                            )
+                            .unwrap_or(None)
+                            .is_some()
+                            {
+                                None
+                            } else {
+                                db::invalidate_stale_face_models(&opened.conn, faces::MODEL_ID)?;
+                                restore_window_frame(app.handle(), &opened.conn);
+                                commands::vault::schedule_daily_backup(
+                                    app.handle(),
+                                    opened.db_path.clone(),
+                                );
+                                Some(opened)
+                            }
                         }
                         Err(error) => {
                             eprintln!("Could not open configured Vault: {error}");
@@ -240,6 +249,8 @@ pub fn run() {
             commands::vault::get_vault_status,
             commands::vault::setup_vault,
             commands::vault::open_existing_vault,
+            commands::vault::run_vault_migration,
+            commands::vault::resume_vault_migration,
             commands::inbox::list_inbox,
             commands::inbox::import_to_inbox,
             commands::inbox::triage_inbox_to_activity,
