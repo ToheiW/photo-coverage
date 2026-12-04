@@ -1,3 +1,4 @@
+pub mod inbox;
 pub mod intake;
 
 use crate::{backup, db};

@@ -1,6 +1,7 @@
 use crate::backup;
 use crate::db;
 use crate::faces::{self, FaceRuntime};
+use crate::inbox_watcher::InboxWatcher;
 use crate::vault::{self, OpenedVault, VaultDiscovery};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
@@ -62,6 +63,13 @@ fn activate_vault(
         originals.clear();
     }
 
+    if let Some(watcher) = app.try_state::<InboxWatcher>() {
+        let inbox_dir = vault::inbox::inbox_dir(&vault_root);
+        if let Err(error) = watcher.watch_dir(inbox_dir, app.clone()) {
+            eprintln!("Could not start Inbox watcher: {error}");
+        }
+    }
+
     {
         let mut guard = state
             .0
@@ -112,6 +120,9 @@ pub fn setup_vault(
     if let Some(runtime) = app.try_state::<FaceRuntime>() {
         runtime.stop_all_workers();
     }
+    if let Some(watcher) = app.try_state::<InboxWatcher>() {
+        watcher.stop();
+    }
     let data_dir = app_data_dir(&app)?;
     let opened = vault::init_new_vault(&data_dir, Path::new(trimmed))?;
     activate_vault(&app, &state, opened)
@@ -129,6 +140,9 @@ pub fn open_existing_vault(
     }
     if let Some(runtime) = app.try_state::<FaceRuntime>() {
         runtime.stop_all_workers();
+    }
+    if let Some(watcher) = app.try_state::<InboxWatcher>() {
+        watcher.stop();
     }
     let data_dir = app_data_dir(&app)?;
     let pre_migration = data_dir.join("pre-migration");

@@ -2,8 +2,10 @@ mod backup;
 mod commands;
 mod coverage;
 mod db;
+mod dock_drop;
 mod export;
 mod faces;
+mod inbox_watcher;
 mod models;
 mod photo_cache;
 mod preview;
@@ -11,7 +13,7 @@ mod reports;
 mod vault;
 
 use std::sync::{Arc, Mutex};
-use tauri::{Manager, PhysicalPosition, PhysicalSize};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 const WINDOW_FRAME_KEY: &str = "window_frame";
 
@@ -152,6 +154,15 @@ pub fn run() {
                 None => (None, None),
             };
 
+            let watcher = inbox_watcher::InboxWatcher::new();
+            if let Some(root) = vault_root.as_ref() {
+                let inbox_dir = vault::inbox::inbox_dir(root);
+                if let Err(error) = watcher.watch_dir(inbox_dir, app.handle().clone()) {
+                    eprintln!("Could not start Inbox watcher: {error}");
+                }
+            }
+            app.manage(watcher);
+            app.manage(dock_drop::DockDropBuffer::new());
             app.manage(faces::FaceRuntime::new(
                 vault_root,
                 db_path,
@@ -229,7 +240,28 @@ pub fn run() {
             commands::vault::get_vault_status,
             commands::vault::setup_vault,
             commands::vault::open_existing_vault,
+            commands::inbox::list_inbox,
+            commands::inbox::import_to_inbox,
+            commands::inbox::trash_inbox_items,
+            commands::inbox::take_pending_dock_drops,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            if let tauri::RunEvent::Opened { urls } = event {
+                let paths: Vec<String> = urls
+                    .into_iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect();
+                if let Some(buffer) = app_handle.try_state::<dock_drop::DockDropBuffer>() {
+                    if let Some(live_paths) = buffer.push_paths(paths) {
+                        let _ = app_handle.emit(dock_drop::DOCK_DROP_EVENT, live_paths);
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            let _ = (app_handle, event);
+        });
 }
