@@ -111,4 +111,20 @@ describe("Toast", () => {
     await vi.advanceTimersByTimeAsync(6000);
     expect(ondismiss).not.toHaveBeenCalled();
   });
+
+  it("renders without an action button when actionLabel and onaction are omitted", () => {
+    const ondismiss = vi.fn();
+
+    render(Toast, {
+      props: {
+        message: "3 already in Vault",
+        ondismiss,
+      },
+    });
+
+    const toast = screen.getByRole("status");
+    expect(toast.textContent).toContain("3 already in Vault");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+  });
 });

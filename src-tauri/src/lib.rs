@@ -161,6 +161,7 @@ pub fn run() {
             app.manage(commands::Db(Mutex::new(opened)));
             let trash_adapter: Arc<dyn vault::TrashAdapter> = Arc::new(vault::OsTrashAdapter);
             app.manage(trash_adapter);
+            app.manage(vault::intake::VerifiedOriginals::new());
 
             Ok(())
         })
@@ -182,6 +183,7 @@ pub fn run() {
             commands::activities::set_roster,
             commands::activities::set_photo_count,
             commands::photos::add_photos,
+            commands::photos::trash_import_originals,
             commands::photos::remove_photo,
             commands::photos::set_photo_tags,
             commands::photos::apply_tag_counts,

@@ -3,10 +3,13 @@ use crate::db;
 use crate::export;
 use crate::models::Photo;
 use crate::reports;
+use crate::vault::intake::{self, VerifiedOriginals};
+use crate::vault::TrashAdapter;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use tauri::State;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
 
 use super::{lock, sql_err, CmdResult, Db};
 
@@ -70,24 +73,65 @@ pub(crate) fn list_photos(
 
 // ------------------------------------------------------------------ photos
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPhotosOutcome {
+    pub photos: Vec<Photo>,
+    pub added: usize,
+    pub duplicates_skipped: usize,
+    pub non_images_skipped: usize,
+    pub verified_originals: Vec<String>,
+}
+
 #[tauri::command]
-pub fn add_photos(
-    state: State<'_, Db>,
+pub async fn add_photos(
+    app: AppHandle,
     activity_id: i64,
     paths: Vec<String>,
-) -> CmdResult<Vec<Photo>> {
-    let conn = lock(&state)?;
-    for path in &paths {
-        if !Path::new(path).is_file() {
-            continue;
-        }
-        conn.execute(
-            "INSERT OR IGNORE INTO photos (activity_id, path) VALUES (?1, ?2)",
-            params![activity_id, path],
-        )
-        .map_err(sql_err)?;
-    }
-    list_photos(&conn, activity_id, conn.root()).map_err(sql_err)
+) -> CmdResult<ImportPhotosOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let input_paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let prepared = intake::prepare_intake(&input_paths)?;
+
+        let db_state = app.state::<Db>();
+        let mut guard = lock(&db_state)?;
+        let summary = intake::commit_activity_import(guard.vault_mut(), activity_id, prepared)?;
+        let photos = list_photos(&guard, activity_id, guard.root()).map_err(sql_err)?;
+        drop(guard);
+
+        let originals = app.state::<VerifiedOriginals>();
+        originals.record(summary.verified_originals.iter().cloned());
+
+        Ok(ImportPhotosOutcome {
+            photos,
+            added: summary.added,
+            duplicates_skipped: summary.duplicates_skipped,
+            non_images_skipped: summary.non_images_skipped,
+            verified_originals: summary
+                .verified_originals
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        })
+    })
+    .await
+    .map_err(|error| format!("Photo import task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn trash_import_originals(app: AppHandle, paths: Vec<String>) -> CmdResult<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_state = app.state::<Db>();
+        let vault_root = db_state
+            .vault_root()
+            .ok_or_else(|| "No Vault is open.".to_string())?;
+        let targets: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        let originals = app.state::<VerifiedOriginals>();
+        let trash = app.state::<Arc<dyn TrashAdapter>>();
+        originals.trash_originals(&vault_root, &targets, trash.as_ref())
+    })
+    .await
+    .map_err(|error| format!("Could not move originals to Trash: {error}"))?
 }
 
 #[tauri::command]

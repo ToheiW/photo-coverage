@@ -256,8 +256,10 @@
     undoing = true;
     message = "";
     try {
-      const photos = await api.addPhotos(snapshot.activityId, [snapshot.path]);
-      const restored = photos.find((photo) => photo.path === snapshot.path);
+      const outcome = await api.addPhotos(snapshot.activityId, [snapshot.path]);
+      const restored =
+        outcome.photos.find((photo) => photo.path === snapshot.path) ??
+        (outcome.added > 0 ? outcome.photos[0] : undefined);
       if (!restored) {
         message =
           "That file has moved or been deleted, so it could not be put back.";

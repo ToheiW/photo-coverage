@@ -8,11 +8,13 @@ const mocks = vi.hoisted(() => ({
   applyTagCounts: vi.fn(),
   exportCoverage: vi.fn(),
   addPhotos: vi.fn(),
+  trashImportOriginals: vi.fn(),
   startFaceAnalysis: vi.fn(),
   saveDialog: vi.fn(),
   openDialog: vi.fn(),
   goto: vi.fn(),
   revealItemInDir: vi.fn(),
+  dropHandler: null as null | ((type: "enter" | "over" | "drop" | "leave", paths: string[]) => void),
 }));
 
 vi.mock("$app/navigation", () => ({
@@ -29,7 +31,12 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 }));
 
 vi.mock("$lib/dragDrop", () => ({
-  onFileDrop: () => () => {},
+  onFileDrop: (handler: (type: "enter" | "over" | "drop" | "leave", paths: string[]) => void) => {
+    mocks.dropHandler = handler;
+    return () => {
+      mocks.dropHandler = null;
+    };
+  },
 }));
 
 vi.mock("$lib/api", async () => {
@@ -43,6 +50,7 @@ vi.mock("$lib/api", async () => {
       applyTagCounts: mocks.applyTagCounts,
       exportCoverage: mocks.exportCoverage,
       addPhotos: mocks.addPhotos,
+      trashImportOriginals: mocks.trashImportOriginals,
       startFaceAnalysis: mocks.startFaceAnalysis,
     },
   };
@@ -179,24 +187,30 @@ describe("ActivityPane Roster links and Add photos picker", () => {
     detail.faces.job.consentedChildren = 1;
     mocks.getActivity.mockResolvedValue(detail);
     mocks.openDialog.mockResolvedValue(["/photos/a.jpg", "/photos/b.png"]);
-    mocks.addPhotos.mockResolvedValue([
-      {
-        id: 201,
-        activityId: 1,
-        tagSources: {},
-        path: "/photos/a.jpg",
-        fileName: "a.jpg",
-        exists: true,
-      },
-      {
-        id: 202,
-        activityId: 1,
-        tagSources: {},
-        path: "/photos/b.png",
-        fileName: "b.png",
-        exists: true,
-      },
-    ]);
+    mocks.addPhotos.mockResolvedValue({
+      photos: [
+        {
+          id: 201,
+          activityId: 1,
+          tagSources: {},
+          path: "/vault/assets/photos/201/a.jpg",
+          fileName: "a.jpg",
+          exists: true,
+        },
+        {
+          id: 202,
+          activityId: 1,
+          tagSources: {},
+          path: "/vault/assets/photos/202/b.png",
+          fileName: "b.png",
+          exists: true,
+        },
+      ],
+      added: 2,
+      duplicatesSkipped: 0,
+      nonImagesSkipped: 0,
+      verifiedOriginals: ["/photos/a.jpg", "/photos/b.png"],
+    });
     mocks.startFaceAnalysis.mockResolvedValue({
       ...detail.faces.job,
       status: "done",
@@ -226,6 +240,75 @@ describe("ActivityPane Roster links and Add photos picker", () => {
     ]);
     expect(mocks.startFaceAnalysis).toHaveBeenCalledWith(1);
     expect(await screen.findByText(/2 files/)).toBeTruthy();
+    expect(await screen.findByText("Added 2 photos")).toBeTruthy();
+    expect(mocks.trashImportOriginals).not.toHaveBeenCalled();
+  });
+
+  it("shows structured import toast counts and moves verified originals to Trash only when clicked", async () => {
+    mocks.addPhotos.mockResolvedValue({
+      photos: [
+        {
+          id: 301,
+          activityId: 1,
+          tagSources: {},
+          path: "/vault/assets/photos/301/one.jpg",
+          fileName: "one.jpg",
+          exists: true,
+        },
+      ],
+      added: 12,
+      duplicatesSkipped: 5,
+      nonImagesSkipped: 2,
+      verifiedOriginals: ["/Desktop/one.jpg", "/Desktop/two.jpg"],
+    });
+    mocks.trashImportOriginals.mockResolvedValue(2);
+
+    render(ActivityPane, { props: { activityId: 1 } });
+    await screen.findByRole("button", { name: "Add photos…" });
+
+    // Simulate dropping a folder onto the open activity.
+    mocks.dropHandler?.("drop", ["/Desktop/TripFolder"]);
+
+    const toast = await screen.findByRole("status");
+    expect(toast.textContent).toContain(
+      "Added 12 photos · 5 already in Vault · 2 non-image files skipped",
+    );
+    expect(mocks.trashImportOriginals).not.toHaveBeenCalled();
+
+    const trashBtn = screen.getByRole("button", {
+      name: "Move originals to Trash",
+    });
+    await fireEvent.click(trashBtn);
+
+    expect(mocks.trashImportOriginals).toHaveBeenCalledWith([
+      "/Desktop/one.jpg",
+      "/Desktop/two.jpg",
+    ]);
+    expect(await screen.findByText("Moved 2 originals to Trash")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Move originals to Trash" }),
+    ).toBeNull();
+  });
+
+  it("omits the Move originals to Trash button when all dropped photos were already in the Vault", async () => {
+    mocks.addPhotos.mockResolvedValue({
+      photos: [],
+      added: 0,
+      duplicatesSkipped: 4,
+      nonImagesSkipped: 0,
+      verifiedOriginals: [],
+    });
+
+    render(ActivityPane, { props: { activityId: 1 } });
+    await screen.findByRole("button", { name: "Add photos…" });
+
+    mocks.dropHandler?.("drop", ["/Desktop/already-imported"]);
+
+    const toast = await screen.findByRole("status");
+    expect(toast.textContent).toContain("4 already in Vault");
+    expect(
+      screen.queryByRole("button", { name: "Move originals to Trash" }),
+    ).toBeNull();
   });
 });
 

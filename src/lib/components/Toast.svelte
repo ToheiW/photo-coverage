@@ -9,8 +9,8 @@
     duration = DEFAULT_DURATION_MS,
   }: {
     message: string;
-    actionLabel: string;
-    onaction: () => void;
+    actionLabel?: string;
+    onaction?: () => void;
     ondismiss: () => void;
     duration?: number;
   } = $props();
@@ -27,9 +27,11 @@
 {#if message}
   <div class="toast" role="status" aria-live="polite">
     <span class="toast-text" title={message}>{message}</span>
-    <button type="button" class="toast-action" onclick={onaction}>
-      {actionLabel}
-    </button>
+    {#if actionLabel && onaction}
+      <button type="button" class="toast-action" onclick={onaction}>
+        {actionLabel}
+      </button>
+    {/if}
     <button
       type="button"
       class="toast-close"

@@ -222,6 +222,17 @@ export interface ExportOutcome {
   missing: string[];
 }
 
+export interface ImportSummary {
+  added: number;
+  duplicatesSkipped: number;
+  nonImagesSkipped: number;
+  verifiedOriginals: string[];
+}
+
+export interface ImportPhotosOutcome extends ImportSummary {
+  photos: Photo[];
+}
+
 export interface BackupInfo {
   fileName: string;
   sizeBytes: number;
@@ -267,7 +278,9 @@ export const api = {
     invoke<void>("set_photo_count", { activityId, studentId, count }),
 
   addPhotos: (activityId: number, paths: string[]) =>
-    invoke<Photo[]>("add_photos", { activityId, paths }),
+    invoke<ImportPhotosOutcome>("add_photos", { activityId, paths }),
+  trashImportOriginals: (paths: string[]) =>
+    invoke<number>("trash_import_originals", { paths }),
   removePhoto: (id: number) => invoke<void>("remove_photo", { id }),
   setPhotoTags: (id: number, studentIds: number[]) =>
     invoke<void>("set_photo_tags", { id, studentIds }),

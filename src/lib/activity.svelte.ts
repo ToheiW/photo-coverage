@@ -5,6 +5,7 @@ import {
   type ActivityDetail,
   type RosterEntry,
 } from "./api";
+import { formatImportToast } from "./importToast";
 import { isPhotographed } from "./utils";
 
 const FACE_POLL_MS = 800;
@@ -23,6 +24,9 @@ export class ActivityStore {
   notice = $state("");
   exportNotice = $state("");
   exportError = $state("");
+  importToast = $state("");
+  importOriginals = $state<string[]>([]);
+  trashingOriginals = $state(false);
   onlyMissing = $state(false);
   applyingTags = $state(false);
   exporting = $state(false);
@@ -172,11 +176,37 @@ export class ActivityStore {
   async addPhotos(paths: string[]): Promise<void> {
     this.addError = "";
     try {
-      const photos = await api.addPhotos(this.#activityId, paths);
-      if (this.detail) this.detail.photos = photos;
-      void this.beginFaceWork();
+      const outcome = await api.addPhotos(this.#activityId, paths);
+      if (this.detail) this.detail.photos = outcome.photos;
+      this.importToast = formatImportToast(outcome);
+      this.importOriginals = outcome.verifiedOriginals;
+      if (outcome.added > 0) {
+        void this.beginFaceWork();
+      }
     } catch (cause) {
       this.addError = errorMessage(cause);
+    }
+  }
+
+  dismissImportToast(): void {
+    this.importToast = "";
+    this.importOriginals = [];
+  }
+
+  async trashImportOriginals(): Promise<void> {
+    if (this.importOriginals.length === 0 || this.trashingOriginals) return;
+    this.trashingOriginals = true;
+    this.addError = "";
+    try {
+      const count = await api.trashImportOriginals(this.importOriginals);
+      this.importOriginals = [];
+      this.importToast = `Moved ${count} ${
+        count === 1 ? "original" : "originals"
+      } to Trash`;
+    } catch (cause) {
+      this.addError = errorMessage(cause);
+    } finally {
+      this.trashingOriginals = false;
     }
   }
 

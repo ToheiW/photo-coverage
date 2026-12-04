@@ -19,6 +19,7 @@
   import PhotoSort from "./PhotoSort.svelte";
   import FaceTray from "./FaceTray.svelte";
   import StatusNotice from "./StatusNotice.svelte";
+  import Toast from "./Toast.svelte";
   import Tooltip from "./Tooltip.svelte";
 
   let { activityId }: { activityId: number } = $props();
@@ -472,9 +473,24 @@
 
   {#if dragging}
     <div class="drop-overlay">
-      <div class="drop-card">Drop photos to add them to this activity</div>
+      <div class="drop-card">
+        Drop photos or folders to add them to this activity
+      </div>
     </div>
   {/if}
+
+  <Toast
+    message={activity.importToast}
+    actionLabel={activity.importOriginals.length > 0
+      ? activity.trashingOriginals
+        ? "Moving…"
+        : "Move originals to Trash"
+      : undefined}
+    onaction={activity.importOriginals.length > 0
+      ? () => void activity.trashImportOriginals()
+      : undefined}
+    ondismiss={() => activity.dismissImportToast()}
+  />
 {:else}
   <p class="muted">Loading…</p>
 {/if}

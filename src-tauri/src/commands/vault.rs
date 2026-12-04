@@ -58,6 +58,10 @@ fn activate_vault(
         runtime.set_vault(vault_root.clone(), db_path.clone());
     }
 
+    if let Some(originals) = app.try_state::<vault::intake::VerifiedOriginals>() {
+        originals.clear();
+    }
+
     {
         let mut guard = state
             .0
