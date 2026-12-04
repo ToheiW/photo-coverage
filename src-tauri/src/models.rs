@@ -66,6 +66,15 @@ pub struct Photo {
     pub exists: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnassignedPhoto {
+    pub id: i64,
+    pub path: String,
+    pub file_name: String,
+    pub exists: bool,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityDetail {

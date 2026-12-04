@@ -9,6 +9,7 @@
     type TriageOutcome,
   } from "$lib/api";
   import { inbox } from "$lib/inbox.svelte";
+  import { unassigned } from "$lib/unassigned.svelte";
   import ActivityPickerModal, {
     type PickedActivity,
   } from "$lib/components/ActivityPickerModal.svelte";
@@ -16,6 +17,7 @@
     type LightboxItem,
   } from "$lib/components/PhotoLightbox.svelte";
   import StatusNotice from "$lib/components/StatusNotice.svelte";
+  import UnassignedTab from "$lib/components/UnassignedTab.svelte";
 
   interface InboxGroup {
     name: string;
@@ -23,6 +25,7 @@
     newestMs: number;
   }
 
+  let activeTab = $state<"inbox" | "unassigned">("inbox");
   let actionError = $state("");
   let notice = $state("");
   let lightboxIndex = $state<number | null>(null);
@@ -199,6 +202,7 @@
 
   onMount(() => {
     void inbox.load();
+    void unassigned.load();
   });
 
   async function pickPhotos() {
@@ -305,6 +309,7 @@
       const outcome = await inbox.triageToUnassigned(selectedOrderedPaths);
       if (outcome) {
         clearSelection();
+        void unassigned.load();
         notice = formatTriageNotice("Moved", "to Unassigned", outcome);
       }
     } finally {
@@ -334,45 +339,81 @@
   <div>
     <h1>Inbox</h1>
     <p class="muted">
-      {#if inbox.count === 0}
-        No untriaged photos waiting.
+      {#if activeTab === "inbox"}
+        {#if inbox.count === 0}
+          No untriaged photos waiting.
+        {:else}
+          {inbox.count} {inbox.count === 1 ? "photo" : "photos"} waiting to be filed.
+        {/if}
+      {:else if unassigned.count === 0}
+        No Unassigned photos in your Vault.
       {:else}
-        {inbox.count} {inbox.count === 1 ? "photo" : "photos"} waiting to be filed.
+        {unassigned.count} {unassigned.count === 1 ? "photo" : "photos"} filed without an activity.
       {/if}
     </p>
   </div>
   <div class="actions">
-    {#if orderedItems.length > 0}
-      <button
-        type="button"
-        class="btn"
-        disabled={triaging || selectedCount === orderedItems.length}
-        onclick={selectAll}
-      >
-        Select all
-      </button>
-      {#if selectedCount > 0}
+    {#if activeTab === "inbox"}
+      {#if orderedItems.length > 0}
         <button
           type="button"
           class="btn"
-          disabled={triaging}
-          onclick={clearSelection}
+          disabled={triaging || selectedCount === orderedItems.length}
+          onclick={selectAll}
         >
-          Clear
+          Select all
         </button>
+        {#if selectedCount > 0}
+          <button
+            type="button"
+            class="btn"
+            disabled={triaging}
+            onclick={clearSelection}
+          >
+            Clear
+          </button>
+        {/if}
       {/if}
+      <button
+        type="button"
+        class="btn primary"
+        disabled={inbox.importing}
+        onclick={() => void pickPhotos()}
+      >
+        {inbox.importing ? "Importing…" : "Add photos…"}
+      </button>
     {/if}
-    <button
-      type="button"
-      class="btn primary"
-      disabled={inbox.importing}
-      onclick={() => void pickPhotos()}
-    >
-      {inbox.importing ? "Importing…" : "Add photos…"}
-    </button>
   </div>
 </div>
 
+<div class="view-tabs" role="tablist" aria-label="Inbox views">
+  <button
+    type="button"
+    role="tab"
+    class="view-tab"
+    class:active={activeTab === "inbox"}
+    aria-selected={activeTab === "inbox"}
+    onclick={() => (activeTab = "inbox")}
+  >
+    <span>Inbox</span>
+    <span class="tab-count">{inbox.count}</span>
+  </button>
+  <button
+    type="button"
+    role="tab"
+    class="view-tab"
+    class:active={activeTab === "unassigned"}
+    aria-selected={activeTab === "unassigned"}
+    onclick={() => (activeTab = "unassigned")}
+  >
+    <span>Unassigned</span>
+    <span class="tab-count">{unassigned.count}</span>
+  </button>
+</div>
+
+{#if activeTab === "unassigned"}
+  <UnassignedTab />
+{:else}
 {#if inbox.error}
   <p class="banner-error">{inbox.error}</p>
 {/if}
@@ -604,6 +645,7 @@
     ontrash={handleLightboxTrash}
   />
 {/if}
+{/if}
 
 <style>
   .page-head {
@@ -611,7 +653,64 @@
     align-items: flex-end;
     justify-content: space-between;
     gap: 1rem;
-    margin-bottom: 1.5rem;
+    margin-bottom: 1rem;
+  }
+
+  .view-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.25rem;
+    margin-bottom: 1.35rem;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+  }
+
+  .view-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.42rem 0.85rem;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease);
+  }
+
+  .view-tab:hover {
+    color: var(--ink);
+  }
+
+  .view-tab.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 3px rgba(28, 31, 26, 0.08);
+  }
+
+  .tab-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.3rem;
+    height: 1.2rem;
+    padding: 0 0.35rem;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    background: rgba(34, 38, 31, 0.08);
+    color: var(--ink);
+  }
+
+  .view-tab.active .tab-count {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .page-head h1 {

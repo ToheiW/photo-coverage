@@ -1,6 +1,14 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ActivitySummary, Category, InboxItem, Semester, TriageOutcome } from "$lib/api";
+import type {
+  ActivitySummary,
+  Category,
+  ExportOutcome,
+  InboxItem,
+  Semester,
+  TriageOutcome,
+  UnassignedPhoto,
+} from "$lib/api";
 
 const mocks = vi.hoisted(() => ({
   listInbox: vi.fn<() => Promise<InboxItem[]>>(),
@@ -13,6 +21,14 @@ const mocks = vi.hoisted(() => ({
   >(),
   trashInboxItems: vi.fn(),
   trashImportOriginals: vi.fn(),
+  listUnassignedPhotos: vi.fn<() => Promise<UnassignedPhoto[]>>(),
+  assignPhotosToActivity: vi.fn<
+    (photoIds: number[], activityId: number) => Promise<number>
+  >(),
+  trashPhotos: vi.fn<(photoIds: number[]) => Promise<number>>(),
+  exportPhotos: vi.fn<
+    (photoIds: number[], destination: string) => Promise<ExportOutcome>
+  >(),
   copyPhotoToClipboard: vi.fn(),
   listActivities: vi.fn<(semesterId: number | null) => Promise<ActivitySummary[]>>(),
   createActivity: vi.fn(),
@@ -47,6 +63,12 @@ vi.mock("$lib/api", async () => {
         mocks.triageInboxToUnassigned(paths),
       trashInboxItems: (paths: string[]) => mocks.trashInboxItems(paths),
       trashImportOriginals: (paths: string[]) => mocks.trashImportOriginals(paths),
+      listUnassignedPhotos: () => mocks.listUnassignedPhotos(),
+      assignPhotosToActivity: (photoIds: number[], activityId: number) =>
+        mocks.assignPhotosToActivity(photoIds, activityId),
+      trashPhotos: (photoIds: number[]) => mocks.trashPhotos(photoIds),
+      exportPhotos: (photoIds: number[], destination: string) =>
+        mocks.exportPhotos(photoIds, destination),
       copyPhotoToClipboard: (path: string) => mocks.copyPhotoToClipboard(path),
       listActivities: (semesterId: number | null) =>
         mocks.listActivities(semesterId),
@@ -57,6 +79,7 @@ vi.mock("$lib/api", async () => {
 });
 
 import { inbox } from "$lib/inbox.svelte";
+import { unassigned } from "$lib/unassigned.svelte";
 import { semesters } from "$lib/semesters.svelte";
 import InboxPage from "./+page.svelte";
 
@@ -112,13 +135,39 @@ const sampleItems: InboxItem[] = [
   },
 ];
 
+const sampleUnassigned: UnassignedPhoto[] = [
+  {
+    id: 501,
+    path: "/vault/assets/photos/501/campus.jpg",
+    fileName: "campus.jpg",
+    exists: true,
+  },
+  {
+    id: 502,
+    path: "/vault/assets/photos/502/garden.jpg",
+    fileName: "garden.jpg",
+    exists: true,
+  },
+  {
+    id: 503,
+    path: "/vault/assets/photos/503/missing.jpg",
+    fileName: "missing.jpg",
+    exists: false,
+  },
+];
+
 beforeEach(() => {
   vi.clearAllMocks();
   inbox.reset();
+  unassigned.reset();
   semesters.semesters = [springSemester];
   semesters.selectedId = springSemester.id;
   semesters.loaded = true;
   mocks.listInbox.mockResolvedValue(sampleItems);
+  mocks.listUnassignedPhotos.mockResolvedValue(sampleUnassigned);
+  mocks.assignPhotosToActivity.mockResolvedValue(1);
+  mocks.trashPhotos.mockResolvedValue(1);
+  mocks.exportPhotos.mockResolvedValue({ copied: 1, missing: [] });
   mocks.triageInboxToActivity.mockResolvedValue({
     moved: 1,
     duplicatesSkipped: 0,
@@ -343,5 +392,178 @@ describe("Inbox screen", () => {
       77,
     );
     expect(await screen.findByText(/Assigned 1 photo to Art Walk/i)).toBeTruthy();
+  });
+
+  it("shows sibling Inbox and Unassigned tabs with live counts and switches between them", async () => {
+    render(InboxPage);
+
+    const tablist = await screen.findByRole("tablist", { name: "Inbox views" });
+    const inboxTab = within(tablist).getByRole("tab", { name: /Inbox/ });
+    const unassignedTab = within(tablist).getByRole("tab", { name: /Unassigned/ });
+
+    expect(inboxTab.getAttribute("aria-selected")).toBe("true");
+    expect(unassignedTab.getAttribute("aria-selected")).toBe("false");
+    expect(await within(inboxTab).findByText("3")).toBeTruthy();
+    expect(await within(unassignedTab).findByText("3")).toBeTruthy();
+
+    // Switch to Unassigned tab.
+    await fireEvent.click(unassignedTab);
+    expect(unassignedTab.getAttribute("aria-selected")).toBe("true");
+    expect(inboxTab.getAttribute("aria-selected")).toBe("false");
+
+    // Shows all 3 unassigned photos, flagging missing.jpg cleanly.
+    expect(await screen.findByText("campus.jpg")).toBeTruthy();
+    expect(screen.getByText("garden.jpg")).toBeTruthy();
+    expect(screen.getByText("missing.jpg")).toBeTruthy();
+    expect(screen.getByText("Missing file")).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Reveal missing.jpg in Finder",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // Switch back to Inbox tab.
+    await fireEvent.click(inboxTab);
+    expect(await screen.findByRole("region", { name: "Sports Day" })).toBeTruthy();
+  });
+
+  it("supports multi-select and PhotoLightbox preview in the Unassigned tab", async () => {
+    render(InboxPage);
+
+    const tablist = await screen.findByRole("tablist", { name: "Inbox views" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: /Unassigned/ }));
+
+    const selectCampus = await screen.findByRole("button", { name: "Select campus.jpg" });
+    const selectGarden = screen.getByRole("button", { name: "Select garden.jpg" });
+    const selectMissing = screen.getByRole("button", { name: "Select missing.jpg" });
+
+    expect(screen.queryByRole("toolbar", { name: "Unassigned photo actions" })).toBeNull();
+
+    // Plain click selects one photo.
+    await fireEvent.click(selectCampus);
+    const toolbar = screen.getByRole("toolbar", { name: "Unassigned photo actions" });
+    expect(within(toolbar).getByText("1 photo selected")).toBeTruthy();
+
+    // Cmd-click adds and removes a photo.
+    await fireEvent.click(selectMissing, { metaKey: true });
+    expect(within(toolbar).getByText("2 photos selected")).toBeTruthy();
+    await fireEvent.click(selectMissing, { metaKey: true });
+    expect(within(toolbar).getByText("1 photo selected")).toBeTruthy();
+
+    // Shift-click selects contiguous range (all 3).
+    await fireEvent.click(selectMissing, { shiftKey: true });
+    expect(within(toolbar).getByText("3 photos selected")).toBeTruthy();
+
+    // Clear hides the sticky action bar.
+    await fireEvent.click(within(toolbar).getByRole("button", { name: "Clear" }));
+    expect(screen.queryByRole("toolbar", { name: "Unassigned photo actions" })).toBeNull();
+
+    // Select all selects every Unassigned photo.
+    await fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    expect(
+      within(screen.getByRole("toolbar", { name: "Unassigned photo actions" })).getByText(
+        "3 photos selected",
+      ),
+    ).toBeTruthy();
+    expect(selectGarden.getAttribute("aria-pressed")).toBe("true");
+
+    // Open PhotoLightbox preview and discard from lightbox.
+    await fireEvent.click(screen.getByRole("button", { name: "Preview campus.jpg" }));
+    const dialog = screen.getByRole("dialog", { name: "Photo viewer: campus.jpg" });
+    expect(within(dialog).getByText("1 of 3")).toBeTruthy();
+
+    mocks.trashPhotos.mockResolvedValueOnce(1);
+    mocks.listUnassignedPhotos.mockResolvedValueOnce(sampleUnassigned.slice(1));
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    expect(mocks.trashPhotos).toHaveBeenCalledWith([501]);
+
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("assigns Unassigned photos to an existing activity or inline new activity, exports, and moves to Trash", async () => {
+    render(InboxPage);
+
+    const tablist = await screen.findByRole("tablist", { name: "Inbox views" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: /Unassigned/ }));
+
+    // 1. Export selected Unassigned photos to a chosen folder.
+    await fireEvent.click(await screen.findByRole("button", { name: "Select campus.jpg" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Select missing.jpg" }), {
+      metaKey: true,
+    });
+
+    mocks.openDialog.mockResolvedValueOnce("/tmp/export-dir");
+    mocks.exportPhotos.mockResolvedValueOnce({ copied: 1, missing: ["missing.jpg"] });
+    const toolbar = screen.getByRole("toolbar", { name: "Unassigned photo actions" });
+    await fireEvent.click(within(toolbar).getByRole("button", { name: "Export" }));
+
+    expect(mocks.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true }),
+    );
+    expect(mocks.exportPhotos).toHaveBeenCalledWith([501, 503], "/tmp/export-dir");
+    expect(
+      await screen.findByText(/Exported 1 photo.*1 missing skipped/i),
+    ).toBeTruthy();
+
+    // 2. Assign selected photo to an existing activity via ActivityPickerModal.
+    await fireEvent.click(screen.getByRole("button", { name: "Select campus.jpg" }));
+    await fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Unassigned photo actions" })).getByRole(
+        "button",
+        { name: "Assign to activity…" },
+      ),
+    );
+
+    const picker = await screen.findByRole("dialog", { name: "Assign to activity" });
+    mocks.assignPhotosToActivity.mockResolvedValueOnce(1);
+    mocks.listUnassignedPhotos.mockResolvedValueOnce(sampleUnassigned.slice(1));
+    await fireEvent.click(within(picker).getByRole("button", { name: /Sports Day/ }));
+
+    expect(mocks.assignPhotosToActivity).toHaveBeenCalledWith([501], 42);
+    expect(await screen.findByText(/Assigned 1 photo to Sports Day/i)).toBeTruthy();
+
+    // 3. Create a new activity inline and immediately assign selected Unassigned photo.
+    await fireEvent.click(screen.getByRole("button", { name: "Select garden.jpg" }));
+    await fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Unassigned photo actions" })).getByRole(
+        "button",
+        { name: "Assign to activity…" },
+      ),
+    );
+    const picker2 = await screen.findByRole("dialog", { name: "Assign to activity" });
+    await fireEvent.click(within(picker2).getByRole("button", { name: "+ New activity…" }));
+
+    const formDialog = await screen.findByRole("dialog", { name: "New activity" });
+    await fireEvent.input(within(formDialog).getByLabelText("Name"), {
+      target: { value: "Garden Club" },
+    });
+    mocks.assignPhotosToActivity.mockResolvedValueOnce(1);
+    mocks.listUnassignedPhotos.mockResolvedValueOnce([sampleUnassigned[2]]);
+    await fireEvent.click(
+      within(formDialog).getByRole("button", { name: "Create activity" }),
+    );
+
+    expect(mocks.createActivity).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Garden Club", semesterId: 1 }),
+    );
+    expect(mocks.assignPhotosToActivity).toHaveBeenCalledWith([502], 77);
+    expect(await screen.findByText(/Assigned 1 photo to Garden Club/i)).toBeTruthy();
+
+    // 4. Move remaining Unassigned photo to Trash from sticky action bar.
+    await fireEvent.click(screen.getByRole("button", { name: "Select missing.jpg" }));
+    mocks.trashPhotos.mockResolvedValueOnce(1);
+    mocks.listUnassignedPhotos.mockResolvedValueOnce([]);
+    await fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Unassigned photo actions" })).getByRole(
+        "button",
+        { name: "Move to Trash" },
+      ),
+    );
+
+    expect(mocks.trashPhotos).toHaveBeenCalledWith([503]);
+    expect(await screen.findByText("No Unassigned photos")).toBeTruthy();
   });
 });

@@ -257,6 +257,9 @@ pub fn run() {
             commands::inbox::triage_inbox_to_unassigned,
             commands::inbox::trash_inbox_items,
             commands::inbox::take_pending_dock_drops,
+            commands::unassigned::list_unassigned_photos,
+            commands::unassigned::assign_photos_to_activity,
+            commands::unassigned::trash_photos,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

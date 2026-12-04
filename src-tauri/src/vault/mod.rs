@@ -2,6 +2,7 @@ pub mod inbox;
 pub mod intake;
 pub mod media;
 pub mod migration;
+pub mod unassigned;
 
 use crate::{backup, db};
 use rusqlite::Connection;

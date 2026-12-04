@@ -143,9 +143,11 @@ pub fn remove_photo(state: State<'_, Db>, id: i64) -> CmdResult<()> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn set_photo_tags(state: State<'_, Db>, id: i64, student_ids: Vec<i64>) -> CmdResult<()> {
-    let conn = lock(&state)?;
+pub(crate) fn set_photo_tags_in_conn(
+    conn: &Connection,
+    id: i64,
+    student_ids: Vec<i64>,
+) -> CmdResult<()> {
     let activity_id: Option<i64> = conn
         .query_row(
             "SELECT activity_id FROM photos WHERE id = ?1",
@@ -189,6 +191,12 @@ pub fn set_photo_tags(state: State<'_, Db>, id: i64, student_ids: Vec<i64>) -> C
     tx.commit().map_err(sql_err)
 }
 
+#[tauri::command]
+pub fn set_photo_tags(state: State<'_, Db>, id: i64, student_ids: Vec<i64>) -> CmdResult<()> {
+    let conn = lock(&state)?;
+    set_photo_tags_in_conn(&conn, id, student_ids)
+}
+
 /// Manual whole-activity action: raises each count to its tagged-photo count.
 #[tauri::command]
 pub fn apply_tag_counts(state: State<'_, Db>, activity_id: i64) -> CmdResult<i64> {
@@ -203,16 +211,11 @@ pub struct ExportOutcome {
     pub missing: Vec<String>,
 }
 
-/// Copies the chosen photos into a folder the teacher picked. Photos are
-/// deduplicated by id, so a photo tagged to several students is exported once.
-#[tauri::command]
-pub fn export_photos(
-    state: State<'_, Db>,
+pub(crate) fn export_photos_in_vault(
+    vault: &crate::vault::OpenedVault,
     photo_ids: Vec<i64>,
-    destination: String,
+    destination: &Path,
 ) -> CmdResult<ExportOutcome> {
-    let conn = lock(&state)?;
-    let destination = PathBuf::from(destination);
     if !destination.is_dir() {
         return Err("Choose an existing folder to export into.".to_string());
     }
@@ -223,23 +226,36 @@ pub fn export_photos(
         if !seen.insert(id) {
             continue;
         }
-        let path: Option<String> = conn
+        let path: Option<String> = vault
+            .conn
             .query_row("SELECT path FROM photos WHERE id = ?1", params![id], |row| {
                 row.get(0)
             })
             .optional()
             .map_err(sql_err)?;
         if let Some(path) = path {
-            sources.push(crate::vault::resolve_path(conn.root(), &path));
+            sources.push(vault.resolve(&path));
         }
     }
 
-    let outcome = export::copy_into(&destination, &sources)
+    let outcome = export::copy_into(destination, &sources)
         .map_err(|error| format!("Could not export the photos: {error}"))?;
     Ok(ExportOutcome {
         copied: outcome.copied,
         missing: outcome.missing,
     })
+}
+
+/// Copies the chosen photos into a folder the teacher picked. Photos are
+/// deduplicated by id, so a photo tagged to several students is exported once.
+#[tauri::command]
+pub fn export_photos(
+    state: State<'_, Db>,
+    photo_ids: Vec<i64>,
+    destination: String,
+) -> CmdResult<ExportOutcome> {
+    let guard = lock(&state)?;
+    export_photos_in_vault(guard.vault(), photo_ids, Path::new(&destination))
 }
 
 /// Writes the roster of one activity as CSV for the teacher's spreadsheet.
