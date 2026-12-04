@@ -1,10 +1,11 @@
 use crate::backup;
-use crate::db;
+use crate::faces::FaceRuntime;
+use crate::vault;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
-use super::{lock, sql_err, CmdResult, Db};
+use super::{lock, CmdResult, Db};
 
 // ----------------------------------------------------------------- backups
 
@@ -92,13 +93,9 @@ pub fn restore_backup(
         return Err("That backup is no longer there.".to_string());
     }
 
-    let mut conn = lock(&state)?;
-    let safety = backup::write_snapshot(&conn, &dir)?;
-    if let Err(error) = backup::restore_into(&source, &mut conn) {
-        let _ = backup::restore_into(&safety, &mut conn);
-        return Err(error);
+    if let Some(runtime) = app.try_state::<FaceRuntime>() {
+        runtime.stop_all_workers();
     }
-    db::migrate(&conn).map_err(sql_err)?;
-    db::reset_all_analysis(&conn).map_err(sql_err)?;
-    Ok(())
+    let mut guard = lock(&state)?;
+    vault::restore_backup_in_place(guard.vault_mut(), &source, &dir)
 }

@@ -1,6 +1,7 @@
 ﻿<script lang="ts">
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
+  import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorMessage, type BackupInfo } from "$lib/api";
   import Modal from "$lib/components/Modal.svelte";
@@ -8,6 +9,8 @@
   import Tooltip from "$lib/components/Tooltip.svelte";
 
   let dir = $state("");
+  let vaultPath = $state("");
+  let switchingVault = $state(false);
   let backups = $state<BackupInfo[]>([]);
   let loading = $state(true);
   let busy = $state(false);
@@ -18,9 +21,13 @@
 
   async function reload() {
     try {
-      const data = await api.listBackups();
+      const [data, vault] = await Promise.all([
+        api.listBackups(),
+        api.getVaultStatus(),
+      ]);
       dir = data.dir;
       backups = data.backups;
+      vaultPath = vault.state === "ready" ? vault.vaultPath : "";
       error = "";
     } catch (cause) {
       error = errorMessage(cause);
@@ -47,6 +54,30 @@
   function reveal() {
     if (!dir) return;
     revealItemInDir(dir).catch((cause) => (error = errorMessage(cause)));
+  }
+
+  function revealVault() {
+    if (!vaultPath) return;
+    revealItemInDir(vaultPath).catch((cause) => (error = errorMessage(cause)));
+  }
+
+  async function changeVault() {
+    error = "";
+    const chosen = await open({
+      directory: true,
+      multiple: false,
+      title: "Choose a Vault folder",
+    });
+    if (typeof chosen !== "string" || !chosen) return;
+    switchingVault = true;
+    try {
+      await api.openExistingVault(chosen);
+      await goto("/activities");
+      window.location.reload();
+    } catch (cause) {
+      error = errorMessage(cause);
+      switchingVault = false;
+    }
   }
 
   async function restore() {
@@ -114,6 +145,36 @@
   <p class="banner-error">{error}</p>
 {/if}
 <StatusNotice message={notice} ondismiss={() => (notice = "")} />
+
+<section class="card vault-card" aria-label="Vault">
+  <div class="vault-info">
+    <h2>Vault</h2>
+    <p class="muted vault-copy">
+      Your live database, Inbox, and managed photos live inside this folder.
+    </p>
+    {#if vaultPath}
+      <p class="vault-path">{vaultPath}</p>
+    {/if}
+  </div>
+  <div class="actions">
+    <button
+      class="btn"
+      type="button"
+      onclick={revealVault}
+      disabled={!vaultPath || switchingVault}
+    >
+      Reveal Vault in Finder
+    </button>
+    <button
+      class="btn"
+      type="button"
+      onclick={changeVault}
+      disabled={switchingVault}
+    >
+      {switchingVault ? "Switching…" : "Change / Locate Vault…"}
+    </button>
+  </div>
+</section>
 
 {#if dir}
   <p class="folder muted">{dir}</p>
@@ -234,5 +295,40 @@
     display: flex;
     justify-content: flex-end;
     gap: 0.6rem;
+  }
+
+  .vault-card {
+    padding: 1rem 1.15rem;
+    margin-bottom: 1.25rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .vault-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+
+  .vault-info h2 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .vault-copy {
+    margin: 0;
+    font-size: 0.84rem;
+  }
+
+  .vault-path {
+    margin: 0.2rem 0 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78rem;
+    color: var(--ink);
+    word-break: break-all;
   }
 </style>

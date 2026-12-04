@@ -20,10 +20,17 @@ pub fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let Some(path) = requested_path(request) else {
         return error(StatusCode::BAD_REQUEST, "No photo was requested.");
     };
+    let vault_root = app
+        .try_state::<crate::commands::Db>()
+        .and_then(|db| db.vault_root());
+    let resolved = match crate::vault::resolve_preview_path(vault_root.as_deref(), &path) {
+        Ok(resolved) => resolved,
+        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
+    };
     let Some(cache) = app.path().app_data_dir().ok().map(|dir| dir.join("previews")) else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "The app data folder is unavailable.");
     };
-    match load(Path::new(&path), &cache) {
+    match load(&resolved, &cache) {
         Ok((bytes, mime)) => Response::builder()
             .header(header::CONTENT_TYPE, mime)
             .header(header::CONTENT_LENGTH, bytes.len())

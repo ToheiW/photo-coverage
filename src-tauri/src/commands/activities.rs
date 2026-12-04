@@ -5,6 +5,7 @@ use crate::faces;
 use crate::models::{ActivityDetail, ActivitySummary, RosterEntry};
 use crate::reports;
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::path::Path;
 use tauri::State;
 
 use super::photos::list_photos;
@@ -21,12 +22,13 @@ LEFT JOIN categories cat ON cat.id = a.category_id",
     )
 }
 
-fn summary_from_row(row: &Row) -> rusqlite::Result<ActivitySummary> {
+fn summary_from_row(row: &Row, vault_root: &Path) -> rusqlite::Result<ActivitySummary> {
+    let picture_path: Option<String> = row.get(3)?;
     Ok(ActivitySummary {
         id: row.get(0)?,
         name: row.get(1)?,
         description: row.get(2)?,
-        picture_path: row.get(3)?,
+        picture_path: crate::vault::resolve_optional_path(vault_root, picture_path),
         date: row.get(4)?,
         roster_count: row.get(5)?,
         photographed_count: row.get(6)?,
@@ -37,12 +39,16 @@ fn summary_from_row(row: &Row) -> rusqlite::Result<ActivitySummary> {
         category_name: row.get(10)?,
     })
 }
-fn activity_summary(conn: &Connection, activity_id: i64) -> rusqlite::Result<Option<ActivitySummary>> {
+fn activity_summary(
+    conn: &Connection,
+    activity_id: i64,
+    vault_root: &Path,
+) -> rusqlite::Result<Option<ActivitySummary>> {
     let mut summary = conn
         .query_row(
             &format!("{} WHERE a.id = ?1", summary_sql()),
             params![activity_id],
-            summary_from_row,
+            |row| summary_from_row(row, vault_root),
         )
         .optional()?;
     if let Some(ref mut activity) = summary {
@@ -68,7 +74,7 @@ pub fn list_activities(
                 ))
                 .map_err(sql_err)?;
             let rows = stmt
-                .query_map(params![semester_id], summary_from_row)
+                .query_map(params![semester_id], |row| summary_from_row(row, conn.root()))
                 .map_err(sql_err)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
         }
@@ -76,7 +82,9 @@ pub fn list_activities(
             let mut stmt = conn
                 .prepare(&format!("{} ORDER BY a.date DESC, a.id DESC", summary_sql()))
                 .map_err(sql_err)?;
-            let rows = stmt.query_map([], summary_from_row).map_err(sql_err)?;
+            let rows = stmt
+                .query_map([], |row| summary_from_row(row, conn.root()))
+                .map_err(sql_err)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
         }
     };
@@ -91,7 +99,7 @@ pub fn list_activities(
 #[tauri::command]
 pub fn get_activity(state: State<'_, Db>, id: i64) -> CmdResult<ActivityDetail> {
     let conn = lock(&state)?;
-    let activity = activity_summary(&conn, id)
+    let activity = activity_summary(&conn, id, conn.root())
         .map_err(sql_err)?
         .ok_or("That activity no longer exists.")?;
 
@@ -110,10 +118,11 @@ pub fn get_activity(state: State<'_, Db>, id: i64) -> CmdResult<ActivityDetail> 
         .map_err(sql_err)?;
     let roster = stmt
         .query_map(params![id], |row| {
+            let picture_path: Option<String> = row.get(2)?;
             Ok(RosterEntry {
                 student_id: row.get(0)?,
                 name: row.get(1)?,
-                picture_path: row.get(2)?,
+                picture_path: crate::vault::resolve_optional_path(conn.root(), picture_path),
                 active: row.get::<_, i64>(3)? != 0,
                 photo_count: row.get(4)?,
                 face_tag_count: row.get(5)?,
@@ -123,7 +132,7 @@ pub fn get_activity(state: State<'_, Db>, id: i64) -> CmdResult<ActivityDetail> 
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(sql_err)?;
 
-    let photos = list_photos(&conn, id).map_err(sql_err)?;
+    let photos = list_photos(&conn, id, conn.root()).map_err(sql_err)?;
     let faces = faces::activity_faces(&conn, id)?;
     let export_name = export::safe_name(&activity.name);
 

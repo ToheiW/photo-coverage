@@ -51,22 +51,82 @@ const RUNNING: u8 = 0;
 const PAUSED: u8 = 1;
 const CANCELLED: u8 = 2;
 
-pub struct FaceRuntime {
+#[derive(Clone)]
+struct VaultPaths {
+    vault_root: PathBuf,
     db_path: PathBuf,
+}
+
+struct WorkerEntry {
+    control: Arc<AtomicU8>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+pub struct FaceRuntime {
+    vault: Mutex<Option<VaultPaths>>,
     models_dir: PathBuf,
     cache_dir: PathBuf,
     engine: Mutex<Option<Engine>>,
-    workers: Mutex<HashMap<i64, Arc<AtomicU8>>>,
+    workers: Mutex<HashMap<i64, WorkerEntry>>,
 }
 
 impl FaceRuntime {
-    pub fn new(db_path: PathBuf, models_dir: PathBuf, cache_dir: PathBuf) -> Self {
+    pub fn new(
+        vault_root: Option<PathBuf>,
+        db_path: Option<PathBuf>,
+        models_dir: PathBuf,
+        cache_dir: PathBuf,
+    ) -> Self {
+        let vault = match (vault_root, db_path) {
+            (Some(vault_root), Some(db_path)) => Some(VaultPaths {
+                vault_root,
+                db_path,
+            }),
+            _ => None,
+        };
         Self {
-            db_path,
+            vault: Mutex::new(vault),
             models_dir,
             cache_dir,
             engine: Mutex::new(None),
             workers: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn set_vault(&self, vault_root: PathBuf, db_path: PathBuf) {
+        if let Ok(mut guard) = self.vault.lock() {
+            *guard = Some(VaultPaths {
+                vault_root,
+                db_path,
+            });
+        }
+    }
+
+    fn vault_paths(&self) -> Result<VaultPaths, String> {
+        self.vault
+            .lock()
+            .map_err(|_| "The face runtime lock is poisoned.".to_string())?
+            .clone()
+            .ok_or_else(|| "No Vault is open.".to_string())
+    }
+
+    /// Cancels and joins every running Analysis job worker so switching Vaults
+    /// or restoring a Backup never races with a background worker.
+    pub fn stop_all_workers(&self) {
+        let handles: Vec<std::thread::JoinHandle<()>> = {
+            let Ok(mut workers) = self.workers.lock() else {
+                return;
+            };
+            workers
+                .drain()
+                .filter_map(|(_, mut entry)| {
+                    entry.control.store(CANCELLED, Ordering::SeqCst);
+                    entry.handle.take()
+                })
+                .collect()
+        };
+        for handle in handles {
+            let _ = handle.join();
         }
     }
 
@@ -85,7 +145,7 @@ impl FaceRuntime {
         self.workers
             .lock()
             .ok()
-            .and_then(|workers| workers.get(&activity_id).cloned())
+            .and_then(|workers| workers.get(&activity_id).map(|entry| entry.control.clone()))
     }
 }
 
@@ -110,7 +170,8 @@ fn open_worker_db(path: &Path) -> Result<Connection, String> {
 
 pub fn start_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
     let runtime = app.state::<FaceRuntime>();
-    let conn = open_worker_db(&runtime.db_path)?;
+    let paths = runtime.vault_paths()?;
+    let conn = open_worker_db(&paths.db_path)?;
 
     let exists: bool = conn
         .query_row(
@@ -143,11 +204,19 @@ pub fn start_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
         .map_err(|error| error.to_string())?;
 
     let flag = Arc::new(AtomicU8::new(RUNNING));
+    let handle_app = app.clone();
+    let flag_for_thread = flag.clone();
+    let join_handle =
+        std::thread::spawn(move || run_worker(handle_app, activity_id, flag_for_thread, paths));
     if let Ok(mut workers) = runtime.workers.lock() {
-        workers.insert(activity_id, flag.clone());
+        workers.insert(
+            activity_id,
+            WorkerEntry {
+                control: flag,
+                handle: Some(join_handle),
+            },
+        );
     }
-    let handle = app.clone();
-    std::thread::spawn(move || run_worker(handle, activity_id, flag));
 
     load_job(&conn, activity_id)
 }
@@ -157,7 +226,8 @@ pub fn pause_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
     if let Some(flag) = runtime.worker(activity_id) {
         flag.store(PAUSED, Ordering::SeqCst);
     }
-    let conn = open_worker_db(&runtime.db_path)?;
+    let paths = runtime.vault_paths()?;
+    let conn = open_worker_db(&paths.db_path)?;
     db::set_face_job_status(&conn, activity_id, "paused", None)
         .map_err(|error| error.to_string())?;
     load_job(&conn, activity_id)
@@ -168,7 +238,8 @@ pub fn cancel_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> 
     if let Some(flag) = runtime.worker(activity_id) {
         flag.store(CANCELLED, Ordering::SeqCst);
     }
-    let conn = open_worker_db(&runtime.db_path)?;
+    let paths = runtime.vault_paths()?;
+    let conn = open_worker_db(&paths.db_path)?;
     db::set_face_job_status(&conn, activity_id, "cancelled", None)
         .map_err(|error| error.to_string())?;
     load_job(&conn, activity_id)
@@ -176,7 +247,8 @@ pub fn cancel_job(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> 
 
 pub fn retry_unreadable(app: &AppHandle, activity_id: i64) -> Result<FaceJob, String> {
     let runtime = app.state::<FaceRuntime>();
-    let conn = open_worker_db(&runtime.db_path)?;
+    let paths = runtime.vault_paths()?;
+    let conn = open_worker_db(&paths.db_path)?;
     conn.execute(
         "UPDATE photos SET face_state = NULL, unreadable_reason = NULL
          WHERE activity_id = ?1 AND face_state = 'unreadable'",
@@ -224,7 +296,11 @@ fn consent(conn: &Connection, student_id: i64) -> Result<bool, String> {
     .ok_or_else(|| "That student no longer exists.".to_string())
 }
 
-pub fn reference_gallery(conn: &Connection, student_id: i64) -> Result<ReferenceGallery, String> {
+pub fn reference_gallery(
+    conn: &Connection,
+    student_id: i64,
+    vault_root: Option<&Path>,
+) -> Result<ReferenceGallery, String> {
     let consented = consent(conn, student_id)?;
 
     let mut stmt = conn
@@ -242,7 +318,13 @@ pub fn reference_gallery(conn: &Connection, student_id: i64) -> Result<Reference
         .query_map(params![student_id], |row| {
             let photo_path: Option<String> = row.get(7)?;
             let source_path: Option<String> = row.get(2)?;
-            let path = photo_path.clone().or(source_path);
+            let stored = photo_path.clone().or(source_path);
+            let path = match (vault_root, stored) {
+                (Some(root), Some(value)) => {
+                    Some(crate::vault::resolve_path(root, &value).to_string_lossy().into_owned())
+                }
+                (_, other) => other,
+            };
             let file_name = path.as_deref().and_then(|value| {
                 Path::new(value)
                     .file_name()
@@ -281,6 +363,7 @@ pub fn set_consent(
     conn: &Connection,
     student_id: i64,
     enabled: bool,
+    vault_root: Option<&Path>,
 ) -> Result<ReferenceGallery, String> {
     let current = consent(conn, student_id)?;
     db::set_face_consent(conn, student_id, enabled).map_err(|error| error.to_string())?;
@@ -290,23 +373,25 @@ pub fn set_consent(
     if !enabled && current {
         db::forget_face_data(conn, student_id).map_err(|error| error.to_string())?;
     }
-    reference_gallery(conn, student_id)
+    reference_gallery(conn, student_id, vault_root)
 }
 
 /// The whole enrolment workflow, on a worker connection so inference never
 /// holds the shared database lock.
 pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<ReferenceGallery, String> {
     let runtime = app.state::<FaceRuntime>();
-    let conn = open_worker_db(&runtime.db_path)?;
+    let paths = runtime.vault_paths()?;
+    let conn = open_worker_db(&paths.db_path)?;
 
     if !consent(&conn, student_id)? {
         return Err("Turn on face matching for this child first.".to_string());
     }
-    if !Path::new(path).is_file() {
+    let resolved = crate::vault::resolve_path(&paths.vault_root, path);
+    if !resolved.is_file() {
         return Err("That picture is no longer there.".to_string());
     }
 
-    let photo = analyse_for_enrolment(app, Path::new(path))?;
+    let photo = analyse_for_enrolment(app, &resolved)?;
     if photo.width == 0 || photo.height == 0 {
         return Err("That picture has no pixels.".to_string());
     }
@@ -328,7 +413,7 @@ pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<ReferenceGa
         &face.embedding,
         path,
     )?;
-    reference_gallery(&conn, student_id)
+    reference_gallery(&conn, student_id, Some(&paths.vault_root))
 }
 
 fn store(
@@ -436,9 +521,9 @@ pub fn load_job(conn: &Connection, activity_id: i64) -> Result<FaceJob, String> 
     })
 }
 
-fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
+fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>, paths: VaultPaths) {
     let runtime = app.state::<FaceRuntime>();
-    let conn = match open_worker_db(&runtime.db_path) {
+    let conn = match open_worker_db(&paths.db_path) {
         Ok(conn) => conn,
         Err(_) => {
             if let Ok(mut workers) = runtime.workers.lock() {
@@ -453,7 +538,7 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
         if let Ok(mut workers) = runtime.workers.lock() {
             if workers
                 .get(&activity_id)
-                .is_some_and(|current| Arc::ptr_eq(current, &control))
+                .is_some_and(|current| Arc::ptr_eq(&current.control, &control))
             {
                 workers.remove(&activity_id);
             }
@@ -492,7 +577,8 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
             break;
         };
 
-        let outcome = runtime.with_engine(|engine| engine.analyse(Path::new(&path), &runtime.cache_dir));
+        let resolved = crate::vault::resolve_path(&paths.vault_root, &path);
+        let outcome = runtime.with_engine(|engine| engine.analyse(&resolved, &runtime.cache_dir));
 
         let Ok(tx) = conn.unchecked_transaction() else {
             let _ = db::set_face_job_status(&conn, activity_id, "failed", Some("The database was busy."));
@@ -536,7 +622,7 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>) {
     if let Ok(mut workers) = runtime.workers.lock() {
         if workers
             .get(&activity_id)
-            .is_some_and(|current| Arc::ptr_eq(current, &control))
+            .is_some_and(|current| Arc::ptr_eq(&current.control, &control))
         {
             workers.remove(&activity_id);
         }
@@ -996,13 +1082,16 @@ pub fn accept_face(
     if !student_consent(conn, student_id)? {
         return Err("That child has not opted in to face matching.".to_string());
     }
-    let activity_id: i64 = conn
+    let activity_id: Option<i64> = conn
         .query_row(
             "SELECT activity_id FROM photos WHERE id = ?1",
             params![photo_id],
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
+    let Some(activity_id) = activity_id else {
+        return Err("Unassigned photos cannot be tagged until assigned to an activity.".to_string());
+    };
     let on_roster: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM roster WHERE activity_id = ?1 AND student_id = ?2)",
@@ -1289,13 +1378,13 @@ mod tests {
         db::ensure_face_job(&conn, activity).unwrap();
         mark_analysed(&conn, photo, activity);
 
-        let gallery = set_consent(&conn, ada, true).unwrap();
+        let gallery = set_consent(&conn, ada, true, None).unwrap();
         assert!(gallery.consent);
         assert_eq!(analysis_mark(&conn, photo), None);
         assert_eq!(job_row(&conn, activity), ("idle".to_string(), 0));
 
         mark_analysed(&conn, photo, activity);
-        set_consent(&conn, ada, true).unwrap();
+        set_consent(&conn, ada, true, None).unwrap();
         assert_eq!(analysis_mark(&conn, photo), Some(MODEL_ID.to_string()));
         assert_eq!(job_row(&conn, activity), ("running".to_string(), photo));
     }
@@ -1320,7 +1409,7 @@ mod tests {
         .unwrap();
         db::set_photo_count(&conn, activity, ada, 2).unwrap();
 
-        let gallery = set_consent(&conn, ada, false).unwrap();
+        let gallery = set_consent(&conn, ada, false, None).unwrap();
         assert!(!gallery.consent);
         assert_eq!(gallery.reference_count, 0);
 
@@ -1358,7 +1447,7 @@ mod tests {
     #[test]
     fn consent_for_a_missing_student_keeps_its_message() {
         let conn = memory();
-        let error = match set_consent(&conn, 999, true) {
+        let error = match set_consent(&conn, 999, true, None) {
             Err(error) => error,
             Ok(_) => panic!("a missing student must be refused"),
         };
@@ -1444,5 +1533,29 @@ mod tests {
 
         assert_eq!(analysis_mark(&conn, photo), Some(MODEL_ID.to_string()));
         assert_eq!(job_row(&conn, activity), ("running".to_string(), photo));
+    }
+
+    #[test]
+    fn reference_gallery_resolves_vault_relative_paths() {
+        let conn = memory();
+        let (_activity, _photo, ada, _grace) = setup(&conn);
+        store(
+            &conn,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.9,
+            &[1.0, 0.0],
+            "assets/enrolments/1/ada.jpg",
+        )
+        .unwrap();
+
+        let vault_root = Path::new("/Users/teacher/My Vault");
+        let gallery = reference_gallery(&conn, ada, Some(vault_root)).unwrap();
+        assert_eq!(gallery.references.len(), 1);
+        assert_eq!(
+            gallery.references[0].path.as_deref(),
+            Some("/Users/teacher/My Vault/assets/enrolments/1/ada.jpg")
+        );
+        assert_eq!(gallery.references[0].file_name.as_deref(), Some("ada.jpg"));
     }
 }

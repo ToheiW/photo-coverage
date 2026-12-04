@@ -20,10 +20,11 @@ pub fn list_students(state: State<'_, Db>) -> CmdResult<Vec<Student>> {
         .map_err(sql_err)?;
     let rows = stmt
         .query_map([], |row| {
+            let picture_path: Option<String> = row.get(2)?;
             Ok(Student {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                picture_path: row.get(2)?,
+                picture_path: crate::vault::resolve_optional_path(conn.root(), picture_path),
                 active: row.get::<_, i64>(3)? != 0,
             })
         })
@@ -82,10 +83,11 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
             "SELECT id, name, picture_path, active FROM students WHERE id = ?1",
             params![id],
             |row| {
+                let picture_path: Option<String> = row.get(2)?;
                 Ok(Student {
                     id: row.get(0)?,
                     name: row.get(1)?,
-                    picture_path: row.get(2)?,
+                    picture_path: crate::vault::resolve_optional_path(conn.root(), picture_path),
                     active: row.get::<_, i64>(3)? != 0,
                 })
             },
@@ -125,7 +127,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
     for (activity_id, activity_name, date, photo_count, roster_count, photographed_count) in
         raw_entries
     {
-        let photos = list_photos(&conn, activity_id)
+        let photos = list_photos(&conn, activity_id, conn.root())
             .map_err(sql_err)?
             .into_iter()
             .filter(|photo| photo.tag_sources.contains_key(&id))
@@ -142,7 +144,7 @@ pub fn get_student_detail(state: State<'_, Db>, id: i64) -> CmdResult<StudentDet
         });
     }
 
-    let face = faces::reference_gallery(&conn, id)?;
+    let face = faces::reference_gallery(&conn, id, Some(conn.root()))?;
     Ok(StudentDetail {
         student,
         history,

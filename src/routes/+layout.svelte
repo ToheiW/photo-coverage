@@ -5,6 +5,8 @@
   import { onMount, type Snippet } from "svelte";
   import SemesterMenu from "$lib/components/SemesterMenu.svelte";
   import KeyboardShortcutsModal from "$lib/components/KeyboardShortcutsModal.svelte";
+  import VaultGate from "$lib/components/VaultGate.svelte";
+  import { api, errorMessage, type VaultStatus } from "$lib/api";
   import { semesters } from "$lib/semesters.svelte";
   import { isTypingTarget } from "$lib/utils";
 
@@ -12,6 +14,8 @@
 
   let path = $derived(page.url.pathname);
   let shortcutsOpen = $state(false);
+  let vaultStatus = $state<VaultStatus | null>(null);
+  let vaultError = $state("");
 
   const destinations: Record<string, string> = {
     "1": "/activities",
@@ -20,11 +24,32 @@
     "4": "/backups",
   };
 
+  async function loadVault() {
+    vaultError = "";
+    try {
+      const status = await api.getVaultStatus();
+      vaultStatus = status;
+      if (status.state === "ready") {
+        void semesters.load();
+      }
+    } catch (cause) {
+      vaultError = errorMessage(cause);
+    }
+  }
+
+  function handleVaultReady(next: VaultStatus) {
+    vaultStatus = next;
+    if (next.state === "ready") {
+      void semesters.load();
+    }
+  }
+
   onMount(() => {
-    void semesters.load();
+    void loadVault();
   });
 
   function onkeydown(event: KeyboardEvent) {
+    if (vaultStatus?.state !== "ready") return;
     // A dialog owns the keyboard while it is open.
     if (document.querySelector('[role="dialog"]')) return;
 
@@ -50,47 +75,60 @@
 
 <svelte:window {onkeydown} />
 
-<header class="topbar">
-  <div class="inner">
-    <a class="brand" href="/">
-      <span class="mark" aria-hidden="true">◉</span>
-      Photo Coverage
-    </a>
-    <nav>
-      <a href="/activities" class:active={path.startsWith("/activities")}>
-        Activities
-      </a>
-      <a href="/students" class:active={path.startsWith("/students")}>
-        Students
-      </a>
-      <a href="/reports" class:active={path.startsWith("/reports")}>
-        Reports
-      </a>
-      <a href="/backups" class:active={path.startsWith("/backups")}>
-        Backups
-      </a>
-    </nav>
-    <div class="right-controls">
-      <SemesterMenu />
-      <button
-        type="button"
-        class="help-btn"
-        aria-label="Keyboard shortcuts"
-        title="Keyboard shortcuts (?)"
-        onclick={() => (shortcutsOpen = true)}
-      >
-        ?
-      </button>
-    </div>
+{#if vaultError}
+  <div class="vault-error-shell">
+    <p class="banner-error">{vaultError}</p>
+    <button class="btn" type="button" onclick={() => void loadVault()}>
+      Retry
+    </button>
   </div>
-</header>
+{:else if vaultStatus === null}
+  <div class="vault-loading muted">Opening Vault…</div>
+{:else if vaultStatus.state !== "ready"}
+  <VaultGate status={vaultStatus} onready={handleVaultReady} />
+{:else}
+  <header class="topbar">
+    <div class="inner">
+      <a class="brand" href="/">
+        <span class="mark" aria-hidden="true">◉</span>
+        Photo Coverage
+      </a>
+      <nav>
+        <a href="/activities" class:active={path.startsWith("/activities")}>
+          Activities
+        </a>
+        <a href="/students" class:active={path.startsWith("/students")}>
+          Students
+        </a>
+        <a href="/reports" class:active={path.startsWith("/reports")}>
+          Reports
+        </a>
+        <a href="/backups" class:active={path.startsWith("/backups")}>
+          Backups
+        </a>
+      </nav>
+      <div class="right-controls">
+        <SemesterMenu />
+        <button
+          type="button"
+          class="help-btn"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+          onclick={() => (shortcutsOpen = true)}
+        >
+          ?
+        </button>
+      </div>
+    </div>
+  </header>
 
-<main class="container">
-  {@render children()}
-</main>
+  <main class="container">
+    {@render children()}
+  </main>
 
-{#if shortcutsOpen}
-  <KeyboardShortcutsModal onclose={() => (shortcutsOpen = false)} />
+  {#if shortcutsOpen}
+    <KeyboardShortcutsModal onclose={() => (shortcutsOpen = false)} />
+  {/if}
 {/if}
 
 <style>
@@ -181,5 +219,16 @@
     color: var(--ink);
     border-color: #cfc9ba;
     background: var(--surface-2);
+  }
+
+  .vault-loading,
+  .vault-error-shell {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    padding: 2rem;
   }
 </style>

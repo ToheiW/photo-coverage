@@ -233,6 +233,12 @@ export interface BackupList {
   backups: BackupInfo[];
 }
 
+export type VaultStatus =
+  | { state: "ready"; vaultPath: string }
+  | { state: "needs_setup" }
+  | { state: "needs_migration"; legacyDbPath: string }
+  | { state: "missing_vault"; configuredPath: string };
+
 export const api = {
   listStudents: () => invoke<Student[]>("list_students"),
   createStudent: (name: string, picturePath: string | null) =>
@@ -370,6 +376,11 @@ export const api = {
   backupNow: () => invoke<BackupInfo>("backup_now"),
   restoreBackup: (fileName: string) =>
     invoke<void>("restore_backup", { fileName }),
+
+  getVaultStatus: () => invoke<VaultStatus>("get_vault_status"),
+  setupVault: (path: string) => invoke<VaultStatus>("setup_vault", { path }),
+  openExistingVault: (path: string) =>
+    invoke<VaultStatus>("open_existing_vault", { path }),
 };
 
 /// Photos are served by the app itself so HEIC can be converted on the way to

@@ -68,7 +68,7 @@ pub fn get_reference_gallery(
     student_id: i64,
 ) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
-    faces::reference_gallery(&conn, student_id)
+    faces::reference_gallery(&conn, student_id, Some(conn.root()))
 }
 
 #[tauri::command]
@@ -78,7 +78,7 @@ pub fn set_face_consent(
     enabled: bool,
 ) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
-    faces::set_consent(&conn, student_id, enabled)
+    faces::set_consent(&conn, student_id, enabled, Some(conn.root()))
 }
 
 #[tauri::command]
@@ -98,12 +98,12 @@ pub fn remove_face_reference(
 ) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
     db::remove_face_reference(&conn, student_id, face_id).map_err(sql_err)?;
-    faces::reference_gallery(&conn, student_id)
+    faces::reference_gallery(&conn, student_id, Some(conn.root()))
 }
 
 #[tauri::command]
 pub fn forget_face_data(state: State<'_, Db>, student_id: i64) -> CmdResult<ReferenceGallery> {
     let conn = lock(&state)?;
     db::forget_face_data(&conn, student_id).map_err(sql_err)?;
-    faces::reference_gallery(&conn, student_id)
+    faces::reference_gallery(&conn, student_id, Some(conn.root()))
 }

@@ -8,8 +8,9 @@ mod models;
 mod photo_cache;
 mod preview;
 mod reports;
+mod vault;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
 
 const WINDOW_FRAME_KEY: &str = "window_frame";
@@ -81,8 +82,10 @@ fn save_window_frame(window: &tauri::Window) {
     let Some(state) = window.app_handle().try_state::<commands::Db>() else {
         return;
     };
-    if let Ok(conn) = state.0.lock() {
-        let _ = db::set_setting(&conn, WINDOW_FRAME_KEY, &raw);
+    if let Ok(guard) = state.0.lock() {
+        if let Some(opened) = guard.as_ref() {
+            let _ = db::set_setting(&opened.conn, WINDOW_FRAME_KEY, &raw);
+        }
     }
 }
 
@@ -100,29 +103,11 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
-            let db_path = data_dir.join("checklist.db");
-            let existed = db_path.exists();
-            let connection = db::connect(&db_path)?;
 
-            // The safety copy has to be taken before migrating, so it cannot run
-            // on a background thread. Keep it beside the database: Documents is
-            // gated behind a macOS consent prompt, and waiting on that prompt
-            // here blocks the launch.
-            if existed && db::needs_migration(&connection)? {
-                let dir = data_dir.join("pre-migration");
-                if let Err(error) = backup::write_snapshot(&connection, &dir) {
-                    eprintln!("Could not back up before migrating: {error}");
-                }
-            }
-
-            db::migrate(&connection)?;
-            db::invalidate_stale_face_models(&connection, faces::MODEL_ID)?;
-
-            restore_window_frame(app.handle(), &connection);
             let models_dir = faces::resolve_models_dir(app.handle());
             let face_cache = data_dir.join("face-cache");
-            // Both caches are derived from photo files, so stale entries are
-            // swept on a thread of their own rather than delaying the window.
+            // Disposable derived caches stay outside the Vault in OS app data
+            // and are swept on a background thread rather than delaying launch.
             {
                 let previews = data_dir.join("previews");
                 let faces_cache = face_cache.clone();
@@ -131,33 +116,51 @@ pub fn run() {
                     photo_cache::sweep(&faces_cache, photo_cache::MAX_AGE);
                 });
             }
+
+            let opened = match vault::discover(&data_dir) {
+                Ok(vault::VaultDiscovery::Ready { vault_path }) => {
+                    let pre_migration = data_dir.join("pre-migration");
+                    match vault::open_existing_vault(&data_dir, &vault_path, Some(&pre_migration)) {
+                        Ok(opened) => {
+                            db::invalidate_stale_face_models(&opened.conn, faces::MODEL_ID)?;
+                            restore_window_frame(app.handle(), &opened.conn);
+                            commands::vault::schedule_daily_backup(
+                                app.handle(),
+                                opened.db_path.clone(),
+                            );
+                            Some(opened)
+                        }
+                        Err(error) => {
+                            eprintln!("Could not open configured Vault: {error}");
+                            None
+                        }
+                    }
+                }
+                Ok(
+                    vault::VaultDiscovery::MissingVault { .. }
+                    | vault::VaultDiscovery::NeedsMigration { .. }
+                    | vault::VaultDiscovery::NeedsSetup,
+                ) => None,
+                Err(error) => {
+                    eprintln!("Could not read Vault configuration: {error}");
+                    None
+                }
+            };
+
+            let (vault_root, db_path) = match opened.as_ref() {
+                Some(active) => (Some(active.root.clone()), Some(active.db_path.clone())),
+                None => (None, None),
+            };
+
             app.manage(faces::FaceRuntime::new(
-                db_path.clone(),
+                vault_root,
+                db_path,
                 models_dir,
                 face_cache,
             ));
-            app.manage(commands::Db(Mutex::new(connection)));
-
-            // The daily snapshot goes into Documents, where the first write
-            // after a rebuild waits on a system consent prompt. Taking it on a
-            // second connection keeps that wait off the main thread, so opening
-            // the app and going full screen do not hitch.
-            let backup_dir = app
-                .path()
-                .document_dir()
-                .ok()
-                .map(|documents| documents.join(backup::FOLDER_NAME));
-            if let Some(dir) = backup_dir {
-                let path = db_path.clone();
-                std::thread::spawn(move || {
-                    if !backup::is_due(&dir) {
-                        return;
-                    }
-                    if let Err(error) = backup::snapshot_file(&path, &dir) {
-                        eprintln!("Could not write the daily backup: {error}");
-                    }
-                });
-            }
+            app.manage(commands::Db(Mutex::new(opened)));
+            let trash_adapter: Arc<dyn vault::TrashAdapter> = Arc::new(vault::OsTrashAdapter);
+            app.manage(trash_adapter);
 
             Ok(())
         })
@@ -221,6 +224,9 @@ pub fn run() {
             commands::backups::restore_backup,
             commands::settings::get_last_activity_id,
             commands::settings::set_last_activity_id,
+            commands::vault::get_vault_status,
+            commands::vault::setup_vault,
+            commands::vault::open_existing_vault,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

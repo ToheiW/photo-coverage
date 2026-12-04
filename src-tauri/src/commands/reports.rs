@@ -5,7 +5,7 @@ use crate::models::{
 };
 use crate::reports;
 use rusqlite::params;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tauri::State;
 
 use super::semesters::semester_by_id;
@@ -61,7 +61,7 @@ pub fn get_report_overview(
         report_students.push(ReportStudent {
             student_id: state.student_id,
             name: state.name.clone(),
-            picture_path: state.picture_path.clone(),
+            picture_path: crate::vault::resolve_optional_path(conn.root(), state.picture_path.clone()),
             done: state.done,
             ready: is_ready,
             warnings,
@@ -145,8 +145,9 @@ pub fn list_report_photos(
             .map_err(sql_err)?;
         activity.photos = stmt
             .query_map(params![student_id, activity.activity_id], |row| {
-                let path: String = row.get(1)?;
-                let full = Path::new(&path);
+                let stored: String = row.get(1)?;
+                let full = crate::vault::resolve_path(conn.root(), &stored);
+                let path = full.to_string_lossy().into_owned();
                 Ok(ReportPhoto {
                     id: row.get(0)?,
                     file_name: full
@@ -278,7 +279,8 @@ pub fn export_reports(
                 number = 0;
             }
             number += 1;
-            let extension = Path::new(&path)
+            let resolved = crate::vault::resolve_path(conn.root(), &path);
+            let extension = resolved
                 .extension()
                 .map(|value| format!(".{}", value.to_string_lossy()))
                 .unwrap_or_default();
@@ -289,7 +291,7 @@ pub fn export_reports(
                 number,
                 extension
             );
-            student_files.push((PathBuf::from(path), file_name));
+            student_files.push((resolved, file_name));
         }
 
         files.push(export::ReportStudentFiles {

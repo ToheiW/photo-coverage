@@ -5,8 +5,11 @@ const mocks = vi.hoisted(() => ({
   listBackups: vi.fn(),
   backupNow: vi.fn(),
   restoreBackup: vi.fn(),
+  getVaultStatus: vi.fn(),
+  openExistingVault: vi.fn(),
   goto: vi.fn(),
   revealItemInDir: vi.fn(),
+  openDialog: vi.fn(),
 }));
 
 vi.mock("$app/navigation", () => ({
@@ -15,6 +18,10 @@ vi.mock("$app/navigation", () => ({
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   revealItemInDir: mocks.revealItemInDir,
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: mocks.openDialog,
 }));
 
 vi.mock("$lib/api", async () => {
@@ -26,6 +33,8 @@ vi.mock("$lib/api", async () => {
       listBackups: mocks.listBackups,
       backupNow: mocks.backupNow,
       restoreBackup: mocks.restoreBackup,
+      getVaultStatus: mocks.getVaultStatus,
+      openExistingVault: mocks.openExistingVault,
     },
   };
 });
@@ -34,9 +43,15 @@ import BackupsPage from "./+page.svelte";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.goto.mockResolvedValue(undefined);
+  mocks.revealItemInDir.mockResolvedValue(undefined);
   mocks.listBackups.mockResolvedValue({
-    dir: "/Users/teacher/Backups",
+    dir: "/Users/teacher/Documents/Photo Coverage Backups",
     backups: [],
+  });
+  mocks.getVaultStatus.mockResolvedValue({
+    state: "ready",
+    vaultPath: "/Users/teacher/Photo Vault",
   });
 });
 
@@ -87,5 +102,65 @@ describe("Backups page notices and errors", () => {
 
     await vi.advanceTimersByTimeAsync(10000);
     expect(screen.getByText("Disk full")).toBeTruthy();
+  });
+});
+
+describe("Backups page Vault controls", () => {
+  it("shows the active Vault path and reveals it in Finder", async () => {
+    render(BackupsPage);
+
+    expect(await screen.findByText("/Users/teacher/Photo Vault")).toBeTruthy();
+
+    const revealBtn = screen.getByRole("button", {
+      name: "Reveal Vault in Finder",
+    });
+    await fireEvent.click(revealBtn);
+
+    expect(mocks.revealItemInDir).toHaveBeenCalledWith(
+      "/Users/teacher/Photo Vault",
+    );
+  });
+
+  it("switches to a chosen Vault via Change / Locate Vault… and reloads against it", async () => {
+    mocks.openDialog.mockResolvedValue("/Users/teacher/Other Vault");
+    mocks.openExistingVault.mockResolvedValue({
+      state: "ready",
+      vaultPath: "/Users/teacher/Other Vault",
+    });
+
+    render(BackupsPage);
+
+    const changeBtn = await screen.findByRole("button", {
+      name: "Change / Locate Vault…",
+    });
+    await fireEvent.click(changeBtn);
+
+    expect(mocks.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, multiple: false }),
+    );
+    expect(mocks.openExistingVault).toHaveBeenCalledWith(
+      "/Users/teacher/Other Vault",
+    );
+    expect(mocks.goto).toHaveBeenCalledWith("/activities");
+  });
+
+  it("shows a persistent error if switching Vault fails", async () => {
+    mocks.openDialog.mockResolvedValue("/Users/teacher/Not A Vault");
+    mocks.openExistingVault.mockRejectedValue(
+      "That folder does not contain a valid Photo Coverage Vault (vault.db).",
+    );
+
+    render(BackupsPage);
+
+    const changeBtn = await screen.findByRole("button", {
+      name: "Change / Locate Vault…",
+    });
+    await fireEvent.click(changeBtn);
+
+    const errorEl = await screen.findByText(
+      "That folder does not contain a valid Photo Coverage Vault (vault.db).",
+    );
+    expect(errorEl.classList.contains("banner-error")).toBe(true);
+    expect(mocks.goto).not.toHaveBeenCalled();
   });
 });

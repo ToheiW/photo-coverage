@@ -10,9 +10,11 @@ use tauri::State;
 
 use super::{lock, sql_err, CmdResult, Db};
 
-fn photo_from_row(row: &Row) -> rusqlite::Result<Photo> {
-    let path: String = row.get(2)?;
-    let file_name = Path::new(&path)
+fn photo_from_row(row: &Row, vault_root: &Path) -> rusqlite::Result<Photo> {
+    let stored: String = row.get(2)?;
+    let resolved = crate::vault::resolve_path(vault_root, &stored);
+    let path = resolved.to_string_lossy().into_owned();
+    let file_name = resolved
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.clone());
@@ -20,19 +22,23 @@ fn photo_from_row(row: &Row) -> rusqlite::Result<Photo> {
         id: row.get(0)?,
         activity_id: row.get(1)?,
         tag_sources: BTreeMap::new(),
-        exists: Path::new(&path).is_file(),
+        exists: resolved.is_file(),
         file_name,
         path,
     })
 }
 
-pub(crate) fn list_photos(conn: &Connection, activity_id: i64) -> rusqlite::Result<Vec<Photo>> {
+pub(crate) fn list_photos(
+    conn: &Connection,
+    activity_id: i64,
+    vault_root: &Path,
+) -> rusqlite::Result<Vec<Photo>> {
     let mut stmt = conn.prepare(
         "SELECT id, activity_id, path FROM photos
          WHERE activity_id = ?1 ORDER BY id DESC",
     )?;
     let mut photos = stmt
-        .query_map(params![activity_id], photo_from_row)?
+        .query_map(params![activity_id], |row| photo_from_row(row, vault_root))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut tag_stmt = conn.prepare(
@@ -81,7 +87,7 @@ pub fn add_photos(
         )
         .map_err(sql_err)?;
     }
-    list_photos(&conn, activity_id).map_err(sql_err)
+    list_photos(&conn, activity_id, conn.root()).map_err(sql_err)
 }
 
 #[tauri::command]
@@ -96,7 +102,7 @@ pub fn remove_photo(state: State<'_, Db>, id: i64) -> CmdResult<()> {
 #[tauri::command]
 pub fn set_photo_tags(state: State<'_, Db>, id: i64, student_ids: Vec<i64>) -> CmdResult<()> {
     let conn = lock(&state)?;
-    let activity_id: i64 = conn
+    let activity_id: Option<i64> = conn
         .query_row(
             "SELECT activity_id FROM photos WHERE id = ?1",
             params![id],
@@ -105,6 +111,9 @@ pub fn set_photo_tags(state: State<'_, Db>, id: i64, student_ids: Vec<i64>) -> C
         .optional()
         .map_err(sql_err)?
         .ok_or("That photo is no longer in the pile.")?;
+    let Some(activity_id) = activity_id else {
+        return Err("Unassigned photos cannot be tagged until assigned to an activity.".to_string());
+    };
 
     let mut wanted = student_ids;
     wanted.sort_unstable();
@@ -177,7 +186,7 @@ pub fn export_photos(
             .optional()
             .map_err(sql_err)?;
         if let Some(path) = path {
-            sources.push(PathBuf::from(path));
+            sources.push(crate::vault::resolve_path(conn.root(), &path));
         }
     }
 
@@ -235,8 +244,11 @@ pub fn export_coverage_csv(
 }
 
 #[tauri::command]
-pub fn copy_photo_to_clipboard(path: String) -> CmdResult<()> {
-    let image = image::open(&path).map_err(|error| format!("Could not read that image: {error}"))?;
+pub fn copy_photo_to_clipboard(state: State<'_, Db>, path: String) -> CmdResult<()> {
+    let vault_root = state.vault_root();
+    let resolved = crate::vault::resolve_preview_path(vault_root.as_deref(), &path)?;
+    let image =
+        image::open(&resolved).map_err(|error| format!("Could not read that image: {error}"))?;
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     let mut clipboard =

@@ -43,12 +43,12 @@ CREATE TABLE IF NOT EXISTS roster (
 
 CREATE TABLE IF NOT EXISTS photos (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    activity_id        INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
-    path               TEXT NOT NULL,
+    activity_id        INTEGER REFERENCES activities(id) ON DELETE SET NULL,
+    path               TEXT NOT NULL UNIQUE,
+    content_hash       TEXT,
     face_state         TEXT,
     unreadable_reason  TEXT,
-    analysed_model     TEXT,
-    UNIQUE (activity_id, path)
+    analysed_model     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS faces (
@@ -134,7 +134,7 @@ CREATE INDEX IF NOT EXISTS idx_faces_matched ON faces(matched_student_id);
 CREATE INDEX IF NOT EXISTS idx_face_references_student ON face_references(student_id);
 "#;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub fn connect(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
@@ -161,6 +161,9 @@ pub fn migrate(conn: &Connection) -> Result<()> {
     ensure_column(conn, "photos", "face_state", "TEXT")?;
     ensure_column(conn, "photos", "unreadable_reason", "TEXT")?;
     ensure_column(conn, "photos", "analysed_model", "TEXT")?;
+    if needs_v5_photos_rebuild(conn)? {
+        migrate_photos_to_v5(conn)?;
+    }
     ensure_column(conn, "photo_tags", "face_id", "INTEGER REFERENCES faces(id) ON DELETE SET NULL")?;
     ensure_column(conn, "photo_tags", "source", "TEXT NOT NULL DEFAULT 'manual'")?;
     // Progress is derived from the cursor and the photo count now (ADR 0006),
@@ -171,6 +174,7 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         "INSERT OR IGNORE INTO categories (name, position) VALUES
              ('English', 1), ('IB', 2), ('Art', 3);
          CREATE INDEX IF NOT EXISTS idx_activities_semester ON activities(semester_id);
+         CREATE INDEX IF NOT EXISTS idx_photos_content_hash ON photos(content_hash);
          -- This one waits for ensure_column above: older databases do not have
          -- photo_tags.face_id when the base schema is applied.
          CREATE INDEX IF NOT EXISTS idx_photo_tags_face ON photo_tags(face_id);",
@@ -208,10 +212,57 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     Ok(names.iter().any(|name| name == column))
 }
 
-fn has_legacy_photo_student(conn: &Connection) -> Result<bool> {    let mut stmt = conn.prepare("PRAGMA table_info(photos)")?;
+fn has_legacy_photo_student(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn.prepare("PRAGMA table_info(photos)")?;
     let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
     let columns = names.collect::<Result<Vec<_>>>()?;
     Ok(columns.iter().any(|name| name == "student_id"))
+}
+
+fn needs_v5_photos_rebuild(conn: &Connection) -> Result<bool> {
+    let mut stmt = conn.prepare("PRAGMA table_info(photos)")?;
+    let columns = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(3)?))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let activity_not_null = columns
+        .iter()
+        .any(|(name, notnull)| name == "activity_id" && *notnull != 0);
+    let has_content_hash = columns.iter().any(|(name, _)| name == "content_hash");
+    Ok(activity_not_null || !has_content_hash)
+}
+
+/// Rebuilds `photos` for v5: nullable `activity_id` (`ON DELETE SET NULL`) for
+/// Unassigned photos, globally unique vault-relative `path`, and indexed `content_hash`.
+fn migrate_photos_to_v5(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+
+         CREATE TABLE photos_v5 (
+             id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+             activity_id        INTEGER REFERENCES activities(id) ON DELETE SET NULL,
+             path               TEXT NOT NULL UNIQUE,
+             content_hash       TEXT,
+             face_state         TEXT,
+             unreadable_reason  TEXT,
+             analysed_model     TEXT
+         );
+         INSERT OR IGNORE INTO photos_v5
+             (id, activity_id, path, face_state, unreadable_reason, analysed_model)
+             SELECT id, activity_id, path, face_state, unreadable_reason, analysed_model
+             FROM photos
+             ORDER BY id ASC;
+         DROP TABLE photos;
+         ALTER TABLE photos_v5 RENAME TO photos;
+         DELETE FROM photo_tags WHERE photo_id NOT IN (SELECT id FROM photos);
+         DELETE FROM report_selections WHERE photo_id NOT IN (SELECT id FROM photos);
+         DELETE FROM faces WHERE photo_id IS NOT NULL AND photo_id NOT IN (SELECT id FROM photos);
+         CREATE INDEX IF NOT EXISTS idx_photos_activity ON photos(activity_id);
+         CREATE INDEX IF NOT EXISTS idx_photos_content_hash ON photos(content_hash);
+
+         PRAGMA foreign_keys = ON;",
+    )
 }
 
 /// Older databases stored a single optional student on each photo. Move those
@@ -428,7 +479,7 @@ pub fn invalidate_stale_face_models(conn: &Connection, model: &str) -> Result<()
         "UPDATE face_jobs SET status = 'idle', cursor_photo_id = 0, message = NULL
          WHERE activity_id IN (
              SELECT DISTINCT activity_id FROM photos
-             WHERE analysed_model IS NOT NULL AND analysed_model <> ?1
+             WHERE activity_id IS NOT NULL AND analysed_model IS NOT NULL AND analysed_model <> ?1
          )",
         params![model],
     )?;
@@ -833,11 +884,11 @@ mod tests {
     }
 
     #[test]
-    fn deleting_activity_removes_roster_photos_and_tags() {
+    fn deleting_activity_removes_roster_and_unassigns_photos() {
         let conn = memory_db();
         let ada = add_student(&conn, "Ada", true);
         let activity = create_activity(&conn, "Trip", None, None, "2026-09-01", semester(&conn), None).unwrap();
-        let photo = add_photo(&conn, activity, "/tmp/a.jpg");
+        let photo = add_photo(&conn, activity, "assets/photos/1/a.jpg");
         tag(&conn, photo, ada);
 
         conn.execute("DELETE FROM activities WHERE id = ?1", params![activity])
@@ -846,13 +897,15 @@ mod tests {
         let roster: i64 = conn
             .query_row("SELECT COUNT(*) FROM roster", [], |row| row.get(0))
             .unwrap();
-        let photos: i64 = conn
-            .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
+        let photo_activity: Option<i64> = conn
+            .query_row(
+                "SELECT activity_id FROM photos WHERE id = ?1",
+                params![photo],
+                |row| row.get(0),
+            )
             .unwrap();
-        let tags: i64 = conn
-            .query_row("SELECT COUNT(*) FROM photo_tags", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!((roster, photos, tags), (0, 0, 0));
+        assert_eq!(roster, 0);
+        assert_eq!(photo_activity, None);
     }
 
     #[test]
@@ -1384,5 +1437,174 @@ mod tests {
             .query_row("SELECT semester_id FROM activities", [], |row| row.get(0))
             .unwrap();
         assert_eq!(assigned, Some(semester_id));
+    }
+
+    #[test]
+    fn migrating_v4_to_v5_makes_activity_id_nullable_enforces_unique_path_and_indexes_content_hash() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE students (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 picture_path TEXT,
+                 active INTEGER NOT NULL DEFAULT 1,
+                 face_consent INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE semesters (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 start_date TEXT,
+                 end_date TEXT
+             );
+             CREATE TABLE categories (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 position INTEGER NOT NULL
+             );
+             CREATE TABLE activities (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 description TEXT,
+                 picture_path TEXT,
+                 date TEXT NOT NULL,
+                 semester_id INTEGER REFERENCES semesters(id),
+                 category_id INTEGER REFERENCES categories(id)
+             );
+             CREATE TABLE photos (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 activity_id INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 face_state TEXT,
+                 unreadable_reason TEXT,
+                 analysed_model TEXT,
+                 UNIQUE (activity_id, path)
+             );
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+
+        conn.execute("INSERT INTO students (name) VALUES ('Ada')", []).unwrap();
+        conn.execute("INSERT INTO semesters (name) VALUES ('Spring 2026')", []).unwrap();
+        let sem = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO activities (name, date, semester_id) VALUES ('Trip', '2026-09-01', ?1)",
+            params![sem],
+        )
+        .unwrap();
+        let act = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO photos (activity_id, path, face_state) VALUES (?1, 'assets/photos/1/a.jpg', 'done')",
+            params![act],
+        )
+        .unwrap();
+        let photo_id = conn.last_insert_rowid();
+
+        assert!(needs_migration(&conn).unwrap());
+        migrate(&conn).unwrap();
+        // Idempotent on second run.
+        assert!(!needs_migration(&conn).unwrap());
+        migrate(&conn).unwrap();
+
+        // Foreign keys intact.
+        let fk_issues: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(fk_issues, 0);
+
+        // Unassigned photo (NULL activity_id) and content_hash work.
+        conn.execute(
+            "INSERT INTO photos (activity_id, path, content_hash) VALUES (NULL, 'assets/photos/2/u.jpg', 'deadbeef')",
+            [],
+        )
+        .unwrap();
+
+        // Unique path constraint rejects duplicate path even in another activity or NULL.
+        let dup = conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (NULL, 'assets/photos/1/a.jpg')",
+            [],
+        );
+        assert!(dup.is_err());
+
+        // idx_photos_content_hash index exists.
+        let has_index: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_photos_content_hash')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_index);
+
+        // Deleting activity sets photos.activity_id to NULL rather than deleting the row.
+        conn.execute("DELETE FROM activities WHERE id = ?1", params![act])
+            .unwrap();
+        let remaining_act: Option<i64> = conn
+            .query_row(
+                "SELECT activity_id FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining_act, None);
+    }
+
+    #[test]
+    fn migrating_v4_with_duplicate_photo_paths_across_activities_cleans_up_cleanly() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE students (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 picture_path TEXT,
+                 active INTEGER NOT NULL DEFAULT 1,
+                 face_consent INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE activities (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 description TEXT,
+                 picture_path TEXT,
+                 date TEXT NOT NULL
+             );
+             CREATE TABLE photos (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 activity_id INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+                 path TEXT NOT NULL,
+                 face_state TEXT,
+                 unreadable_reason TEXT,
+                 analysed_model TEXT,
+                 UNIQUE (activity_id, path)
+             );
+             CREATE TABLE photo_tags (
+                 photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                 student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                 PRIMARY KEY (photo_id, student_id)
+             );
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+
+        let ada = add_student(&conn, "Ada", true);
+        conn.execute("INSERT INTO activities (name, date) VALUES ('A', '2026-01-01')", []).unwrap();
+        let a1 = conn.last_insert_rowid();
+        conn.execute("INSERT INTO activities (name, date) VALUES ('B', '2026-01-02')", []).unwrap();
+        let a2 = conn.last_insert_rowid();
+        let p1 = add_photo(&conn, a1, "/tmp/shared.jpg");
+        let p2 = add_photo(&conn, a2, "/tmp/shared.jpg");
+        tag(&conn, p1, ada);
+        tag(&conn, p2, ada);
+
+        migrate(&conn).unwrap();
+
+        let photo_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
+            .unwrap();
+        let fk_issues: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(photo_count, 1);
+        assert_eq!(fk_issues, 0);
     }
 }
