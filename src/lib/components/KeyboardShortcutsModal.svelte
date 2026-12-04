@@ -29,7 +29,7 @@
       title: "Photo lightbox",
       items: [
         { keys: ["←", "→"], separator: "/", label: "Previous or next photo" },
-        { keys: ["Space", "Enter"], separator: "/", label: "Toggle Report selection or Sort export selection" },
+        { keys: ["Space", "Enter"], separator: "/", label: "Toggle selection in Inbox, Unassigned, Reports, or Sort" },
         { keys: ["Esc"], label: "Close lightbox" },
       ],
     },

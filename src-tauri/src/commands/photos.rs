@@ -2,7 +2,7 @@ use crate::coverage;
 use crate::db;
 use crate::export;
 use crate::models::Photo;
-use crate::vault::intake::{self, VerifiedOriginals};
+use crate::vault::intake::{self, ImportOutcome, VerifiedOriginals};
 use crate::vault::TrashAdapter;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -76,10 +76,8 @@ pub(crate) fn list_photos(
 #[serde(rename_all = "camelCase")]
 pub struct ImportPhotosOutcome {
     pub photos: Vec<Photo>,
-    pub added: usize,
-    pub duplicates_skipped: usize,
-    pub non_images_skipped: usize,
-    pub verified_originals: Vec<String>,
+    #[serde(flatten)]
+    pub summary: ImportOutcome,
 }
 
 #[tauri::command]
@@ -103,14 +101,7 @@ pub async fn add_photos(
 
         Ok(ImportPhotosOutcome {
             photos,
-            added: summary.added,
-            duplicates_skipped: summary.duplicates_skipped,
-            non_images_skipped: summary.non_images_skipped,
-            verified_originals: summary
-                .verified_originals
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
+            summary: ImportOutcome::from(summary),
         })
     })
     .await
@@ -133,16 +124,42 @@ pub async fn trash_import_originals(app: AppHandle, paths: Vec<String>) -> CmdRe
     .map_err(|error| format!("Could not move originals to Trash: {error}"))?
 }
 
+/// Shared off-lock photo trash implementation used by both Activity and
+/// Unassigned trash commands: reads targets under a brief Db lock, runs OS
+/// Trash I/O lock-free, then deletes DB rows for all trashed photos.
+pub(crate) fn trash_photos_off_lock(app: &AppHandle, photo_ids: &[i64]) -> CmdResult<usize> {
+    let (vault_root, targets) = {
+        let db_state = app.state::<Db>();
+        let guard = lock(&db_state)?;
+        let root = guard.root().to_path_buf();
+        let targets = crate::vault::photos::collect_trash_targets(&guard, &root, photo_ids)?;
+        (root, targets)
+    };
+    if targets.is_empty() {
+        return Ok(0);
+    }
+
+    let trash = app.state::<Arc<dyn TrashAdapter>>();
+    let (trashed_ids, trash_err) =
+        crate::vault::photos::trash_target_files(&vault_root, &targets, trash.as_ref());
+
+    {
+        let db_state = app.state::<Db>();
+        let mut guard = lock(&db_state)?;
+        crate::vault::photos::delete_trashed_photo_rows(&mut guard, &trashed_ids)?;
+    }
+
+    if let Some(error) = trash_err {
+        return Err(error);
+    }
+    Ok(trashed_ids.len())
+}
+
 #[tauri::command]
 pub async fn trash_photo(app: AppHandle, id: i64) -> CmdResult<()> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let db_state = app.state::<Db>();
-        let trash = app.state::<Arc<dyn TrashAdapter>>();
-        let mut guard = lock(&db_state)?;
-        crate::vault::photos::trash_photo(guard.vault_mut(), id, trash.as_ref())
-    })
-    .await
-    .map_err(|error| format!("Could not move photo to Trash: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || trash_photos_off_lock(&app, &[id]).map(|_| ()))
+        .await
+        .map_err(|error| format!("Could not move photo to Trash: {error}"))?
 }
 
 #[tauri::command]

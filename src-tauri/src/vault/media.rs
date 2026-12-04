@@ -1,11 +1,14 @@
 use crate::db;
 use crate::models::Student;
-use crate::vault::intake::{copy_and_verify, sanitize_filename};
+use crate::vault::intake::{copy_and_verify_allow_symlinks, sanitize_filename};
 use crate::vault::photos::unassign_photos_in_tx;
-use crate::vault::{resolve_path, to_vault_relative, OpenedVault, ASSETS_DIR_NAME};
+use crate::vault::{
+    is_managed_asset_path, prune_empty_ancestors, resolve_path, to_vault_relative, OpenedVault,
+    ASSETS_DIR_NAME,
+};
 use rusqlite::{params, OptionalExtension};
 use std::fs;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -68,8 +71,8 @@ pub fn copy_managed_media(
     };
 
     let abs_dst = vault_root.join(&rel_path);
-    if let Err(error) = copy_and_verify(source, &abs_dst) {
-        remove_empty_ancestors(abs_dst.parent(), &vault_root.join(ASSETS_DIR_NAME).join(subdir));
+    if let Err(error) = copy_and_verify_allow_symlinks(source, &abs_dst) {
+        prune_empty_ancestors(abs_dst.parent(), &vault_root.join(ASSETS_DIR_NAME).join(subdir));
         return Err(error);
     }
 
@@ -79,27 +82,7 @@ pub fn copy_managed_media(
 /// Returns true iff `stored` is a safe vault-relative path inside one of the
 /// managed media namespaces (`assets/avatars/`, `assets/covers/`, `assets/enrolments/`).
 pub fn is_managed_media_path(stored: &str) -> bool {
-    if stored.is_empty() || stored.contains('\0') || stored.contains('\\') || stored.starts_with('/')
-    {
-        return false;
-    }
-    let path = Path::new(stored);
-    if path.is_absolute() {
-        return false;
-    }
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_string_lossy()),
-            _ => return false,
-        }
-    }
-    parts.len() >= 4
-        && parts[0] == ASSETS_DIR_NAME
-        && matches!(
-            parts[1].as_ref(),
-            AVATARS_SUBDIR | COVERS_SUBDIR | ENROLMENTS_SUBDIR
-        )
+    is_managed_asset_path(stored, &[AVATARS_SUBDIR, COVERS_SUBDIR, ENROLMENTS_SUBDIR])
 }
 
 /// Permanently deletes a managed avatar, cover, or Enrolment face file from
@@ -113,19 +96,7 @@ pub fn remove_managed_media(vault_root: &Path, stored: &str) {
     let _ = fs::remove_file(&abs);
     if let Some(namespace) = stored.split('/').nth(1) {
         let stop_at = vault_root.join(ASSETS_DIR_NAME).join(namespace);
-        remove_empty_ancestors(abs.parent(), &stop_at);
-    }
-}
-
-fn remove_empty_ancestors(mut dir: Option<&Path>, stop_at: &Path) {
-    while let Some(current) = dir {
-        if current == stop_at || !current.starts_with(stop_at) {
-            break;
-        }
-        if fs::remove_dir(current).is_err() {
-            break;
-        }
-        dir = current.parent();
+        prune_empty_ancestors(abs.parent(), &stop_at);
     }
 }
 
@@ -318,16 +289,14 @@ pub fn create_activity(
         .conn
         .transaction()
         .map_err(|error| error.to_string())?;
-    tx.execute(
-        "INSERT INTO activities (name, description, picture_path, date, semester_id, category_id)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
-        params![name, description, date, semester_id, category_id],
-    )
-    .map_err(|error| error.to_string())?;
-    let id = tx.last_insert_rowid();
-    tx.execute(
-        "INSERT INTO roster (activity_id, student_id) SELECT ?1, id FROM students WHERE active = 1",
-        params![id],
+    let id = db::insert_activity_and_roster(
+        &tx,
+        name,
+        description,
+        None,
+        date,
+        semester_id,
+        category_id,
     )
     .map_err(|error| error.to_string())?;
 

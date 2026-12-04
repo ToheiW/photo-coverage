@@ -1,12 +1,11 @@
 use crate::models::UnassignedPhoto;
-use crate::reports;
-use crate::vault::{OpenedVault, TrashAdapter, ASSETS_DIR_NAME};
-use rusqlite::{params, OptionalExtension};
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::vault::photos::{dedup_ids, ensure_activity_exists, rewind_face_job_cursor};
+use crate::vault::OpenedVault;
+#[cfg(test)]
+use crate::vault::TrashAdapter;
+use rusqlite::params;
 
-/// Lists all managed photos in the Unassigned pool (`activity_id IS NULL`),
+/// Lists all managed Unassigned photos (`activity_id IS NULL`),
 /// newest first (`id DESC`), resolving vault-relative paths and flagging
 /// any missing files cleanly (`exists = false`).
 pub fn list_unassigned_photos(vault: &OpenedVault) -> Result<Vec<UnassignedPhoto>, String> {
@@ -49,24 +48,9 @@ pub fn assign_photos_to_activity(
     photo_ids: &[i64],
     activity_id: i64,
 ) -> Result<usize, String> {
-    let activity_exists: bool = vault
-        .conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
-            params![activity_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if !activity_exists {
-        return Err("That activity no longer exists.".to_string());
-    }
+    ensure_activity_exists(&vault.conn, activity_id)?;
 
-    let mut seen = HashSet::new();
-    let unique_ids: Vec<i64> = photo_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
+    let unique_ids = dedup_ids(photo_ids);
     if unique_ids.is_empty() {
         return Ok(0);
     }
@@ -101,33 +85,7 @@ pub fn assign_photos_to_activity(
     }
 
     if let Some(min_id) = min_assigned_id {
-        let job: Option<(String, i64)> = tx
-            .query_row(
-                "SELECT status, cursor_photo_id FROM face_jobs WHERE activity_id = ?1",
-                params![activity_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        if let Some((status, cursor_photo_id)) = job {
-            let next_cursor = if cursor_photo_id >= min_id {
-                (min_id - 1).max(0)
-            } else {
-                cursor_photo_id
-            };
-            let next_status = if status == "done" { "idle" } else { status.as_str() };
-            if next_cursor != cursor_photo_id || next_status != status {
-                tx.execute(
-                    "UPDATE face_jobs
-                     SET cursor_photo_id = ?2,
-                         status = ?3,
-                         updated_at = datetime('now')
-                     WHERE activity_id = ?1",
-                    params![activity_id, next_cursor, next_status],
-                )
-                .map_err(|error| error.to_string())?;
-            }
-        }
+        rewind_face_job_cursor(&tx, activity_id, min_id)?;
     }
 
     tx.commit().map_err(|error| error.to_string())?;
@@ -137,82 +95,20 @@ pub fn assign_photos_to_activity(
 /// Moves managed photo files to OS Trash via `TrashAdapter`, removes their
 /// database rows (clearing any Report selections with notice), and prunes
 /// emptied ID-scoped photo folders inside `assets/photos/`.
+#[cfg(test)]
 pub fn trash_photos(
     vault: &mut OpenedVault,
     photo_ids: &[i64],
     trash: &dyn TrashAdapter,
 ) -> Result<usize, String> {
-    let mut seen = HashSet::new();
-    let unique_ids: Vec<i64> = photo_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
-    if unique_ids.is_empty() {
-        return Ok(0);
-    }
-
-    let mut targets: Vec<(i64, String, PathBuf)> = Vec::new();
-    for photo_id in unique_ids {
-        let stored: Option<String> = vault
-            .conn
-            .query_row(
-                "SELECT path FROM photos WHERE id = ?1",
-                params![photo_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        if let Some(stored) = stored {
-            let resolved = vault.resolve(&stored);
-            targets.push((photo_id, stored, resolved));
-        }
-    }
-
-    if targets.is_empty() {
-        return Ok(0);
-    }
-
-    let photos_root = vault.root.join(ASSETS_DIR_NAME).join("photos");
-    let mut trashed_ids: Vec<i64> = Vec::with_capacity(targets.len());
-
-    for (photo_id, stored, resolved) in &targets {
-        let is_managed = !Path::new(stored).is_absolute() && resolved.starts_with(&vault.root);
-        if is_managed && resolved.exists() {
-            trash.trash(resolved)?;
-            prune_empty_photo_dir(resolved.parent(), &photos_root);
-        }
-        trashed_ids.push(*photo_id);
-    }
-
-    let tx = vault
-        .conn
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    reports::forget_photos(&tx, &trashed_ids)?;
-    for photo_id in &trashed_ids {
-        tx.execute("DELETE FROM photos WHERE id = ?1", params![photo_id])
-            .map_err(|error| error.to_string())?;
-    }
-    tx.commit().map_err(|error| error.to_string())?;
-
-    Ok(trashed_ids.len())
-}
-
-fn prune_empty_photo_dir(dir: Option<&Path>, photos_root: &Path) {
-    let Some(dir) = dir else {
-        return;
-    };
-    if dir == photos_root || !dir.starts_with(photos_root) {
-        return;
-    }
-    let _ = fs::remove_dir(dir);
+    crate::vault::photos::trash_photos(vault, photo_ids, trash)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db;
+    use crate::reports;
     use crate::vault::init_new_vault;
     use rusqlite::params;
     use std::fs;

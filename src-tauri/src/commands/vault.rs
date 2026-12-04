@@ -2,11 +2,9 @@ use crate::backup;
 use crate::db;
 use crate::faces::{self, FaceRuntime};
 use crate::inbox_watcher::InboxWatcher;
-use crate::vault::migration::{
-    self, MigrationReport, MIGRATION_PROGRESS_EVENT,
-};
+use crate::vault::migration::{self, MigrationReport, MIGRATION_PROGRESS_EVENT};
 use crate::vault::{self, OpenedVault, VaultDiscovery};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::{CmdResult, Db};
@@ -52,11 +50,27 @@ pub(crate) fn schedule_daily_backup(app: &AppHandle, db_path: PathBuf) {
     }
 }
 
-fn activate_vault(
-    app: &AppHandle,
-    state: &State<'_, Db>,
-    opened: OpenedVault,
-) -> CmdResult<VaultStatus> {
+fn stop_active_vault_services(app: &AppHandle) {
+    if let Some(runtime) = app.try_state::<FaceRuntime>() {
+        runtime.stop_all_workers();
+    }
+    if let Some(watcher) = app.try_state::<InboxWatcher>() {
+        watcher.stop();
+    }
+}
+
+fn clear_active_vault(app: &AppHandle, state: &Db) -> CmdResult<()> {
+    stop_active_vault_services(app);
+    if let Some(runtime) = app.try_state::<FaceRuntime>() {
+        runtime.clear_vault();
+    }
+    if let Some(originals) = app.try_state::<vault::intake::VerifiedOriginals>() {
+        originals.clear();
+    }
+    state.clear_vault()
+}
+
+fn activate_vault(app: &AppHandle, state: &Db, opened: OpenedVault) -> CmdResult<VaultStatus> {
     db::invalidate_stale_face_models(&opened.conn, faces::MODEL_ID)
         .map_err(|error| format!("Could not prepare face analysis: {error}"))?;
 
@@ -78,13 +92,7 @@ fn activate_vault(
         }
     }
 
-    {
-        let mut guard = state
-            .0
-            .lock()
-            .map_err(|_| "The database lock is poisoned.".to_string())?;
-        *guard = Some(opened);
-    }
+    state.set_vault(Some(opened))?;
 
     schedule_daily_backup(app, db_path);
 
@@ -109,9 +117,16 @@ pub fn get_vault_status(app: AppHandle, state: State<'_, Db>) -> CmdResult<Vault
                     remaining_count,
                 });
             }
-            Ok(VaultStatus::Ready {
-                vault_path: vault_path.to_string_lossy().into_owned(),
-            })
+            let pre_migration = data_dir.join("pre-migration");
+            match vault::open_existing_vault(&data_dir, &vault_path, Some(&pre_migration)) {
+                Ok(opened) => activate_vault(&app, &state, opened),
+                Err(error) => {
+                    eprintln!("Configured Vault could not be opened: {error}");
+                    Ok(VaultStatus::MissingVault {
+                        configured_path: vault_path.to_string_lossy().into_owned(),
+                    })
+                }
+            }
         }
         VaultDiscovery::NeedsSetup => Ok(VaultStatus::NeedsSetup),
         VaultDiscovery::NeedsMigration { legacy_db_path } => Ok(VaultStatus::NeedsMigration {
@@ -124,53 +139,57 @@ pub fn get_vault_status(app: AppHandle, state: State<'_, Db>) -> CmdResult<Vault
 }
 
 #[tauri::command]
-pub fn setup_vault(
-    app: AppHandle,
-    state: State<'_, Db>,
-    path: String,
-) -> CmdResult<VaultStatus> {
-    let trimmed = path.trim();
+pub async fn setup_vault(app: AppHandle, path: String) -> CmdResult<VaultStatus> {
+    let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         return Err("Choose a folder for the Vault.".to_string());
     }
-    if let Some(runtime) = app.try_state::<FaceRuntime>() {
-        runtime.stop_all_workers();
-    }
-    if let Some(watcher) = app.try_state::<InboxWatcher>() {
-        watcher.stop();
-    }
     let data_dir = app_data_dir(&app)?;
-    let opened = vault::init_new_vault(&data_dir, Path::new(trimmed))?;
-    activate_vault(&app, &state, opened)
+    let vault_dir = PathBuf::from(trimmed);
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // Validate and initialise the new Vault before stopping the current
+        // Vault's services so a rejected path never leaves InboxWatcher dead.
+        let opened = vault::init_new_vault(&data_dir, &vault_dir)?;
+        stop_active_vault_services(&app_handle);
+        let state = app_handle.state::<Db>();
+        activate_vault(&app_handle, &state, opened)
+    })
+    .await
+    .map_err(|error| format!("Vault setup task failed: {error}"))?
 }
 
 #[tauri::command]
-pub fn open_existing_vault(
-    app: AppHandle,
-    state: State<'_, Db>,
-    path: String,
-) -> CmdResult<VaultStatus> {
-    let trimmed = path.trim();
+pub async fn open_existing_vault(app: AppHandle, path: String) -> CmdResult<VaultStatus> {
+    let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         return Err("Choose an existing Vault folder.".to_string());
     }
-    if let Some(runtime) = app.try_state::<FaceRuntime>() {
-        runtime.stop_all_workers();
-    }
-    if let Some(watcher) = app.try_state::<InboxWatcher>() {
-        watcher.stop();
-    }
     let data_dir = app_data_dir(&app)?;
     let pre_migration = data_dir.join("pre-migration");
-    let opened = vault::open_existing_vault(&data_dir, Path::new(trimmed), Some(&pre_migration))?;
-    if let Some(remaining_count) = migration::pending_migration_count_if_in_progress(&opened.conn)?
-    {
-        return Ok(VaultStatus::NeedsMigrationResume {
-            vault_path: opened.root.to_string_lossy().into_owned(),
-            remaining_count,
-        });
-    }
-    activate_vault(&app, &state, opened)
+    let vault_dir = PathBuf::from(trimmed);
+    let app_handle = app.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        // Validate and open the target Vault before stopping active services so
+        // picking an invalid folder leaves the current Vault's watcher alive.
+        let opened = vault::open_existing_vault(&data_dir, &vault_dir, Some(&pre_migration))?;
+        let state = app_handle.state::<Db>();
+        if let Some(remaining_count) =
+            migration::pending_migration_count_if_in_progress(&opened.conn)?
+        {
+            clear_active_vault(&app_handle, &state)?;
+            return Ok(VaultStatus::NeedsMigrationResume {
+                vault_path: opened.root.to_string_lossy().into_owned(),
+                remaining_count,
+            });
+        }
+        stop_active_vault_services(&app_handle);
+        activate_vault(&app_handle, &state, opened)
+    })
+    .await
+    .map_err(|error| format!("Open Vault task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -182,12 +201,6 @@ pub async fn run_vault_migration(
     let trimmed = path.trim().to_string();
     if trimmed.is_empty() {
         return Err("Choose a folder for the Vault.".to_string());
-    }
-    if let Some(runtime) = app.try_state::<FaceRuntime>() {
-        runtime.stop_all_workers();
-    }
-    if let Some(watcher) = app.try_state::<InboxWatcher>() {
-        watcher.stop();
     }
     let data_dir = app_data_dir(&app)?;
     let legacy_db_path = data_dir.join(vault::LEGACY_DB_NAME);
@@ -202,6 +215,7 @@ pub async fn run_vault_migration(
             &vault_dir,
             &pre_migration,
         )?;
+        stop_active_vault_services(&app_for_progress);
         let report = migration::migrate_vault_assets(&mut opened, Some(safety_path), |progress| {
             let _ = app_for_progress.emit(MIGRATION_PROGRESS_EVENT, progress);
         })?;
@@ -219,12 +233,6 @@ pub async fn resume_vault_migration(
     app: AppHandle,
     state: State<'_, Db>,
 ) -> CmdResult<MigrationReport> {
-    if let Some(runtime) = app.try_state::<FaceRuntime>() {
-        runtime.stop_all_workers();
-    }
-    if let Some(watcher) = app.try_state::<InboxWatcher>() {
-        watcher.stop();
-    }
     let data_dir = app_data_dir(&app)?;
     let config = vault::read_config(&data_dir)?
         .ok_or_else(|| "No Vault is configured to resume migration.".to_string())?;
@@ -233,6 +241,7 @@ pub async fn resume_vault_migration(
 
     let (opened, report) = tauri::async_runtime::spawn_blocking(move || {
         let mut opened = vault::open_existing_vault(&data_dir, &vault_dir, None)?;
+        stop_active_vault_services(&app_for_progress);
         let report = migration::migrate_vault_assets(&mut opened, None, |progress| {
             let _ = app_for_progress.emit(MIGRATION_PROGRESS_EVENT, progress);
         })?;

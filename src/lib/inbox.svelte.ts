@@ -1,5 +1,5 @@
 import { api, errorMessage, type InboxItem, type TriageOutcome } from "./api";
-import { formatImportToast } from "./importToast";
+import { formatImportToast, formatTrashedOriginalsToast } from "./importToast";
 
 export interface InboxImportToast {
   message: string;
@@ -10,6 +10,7 @@ class InboxStore {
   items = $state<InboxItem[]>([]);
   loading = $state(false);
   importing = $state(false);
+  trashingOriginals = $state(false);
   error = $state("");
   importToast = $state<InboxImportToast | null>(null);
 
@@ -47,16 +48,19 @@ class InboxStore {
 
   async trashOriginals(): Promise<void> {
     const originals = this.importToast?.verifiedOriginals ?? [];
-    if (originals.length === 0) return;
+    if (originals.length === 0 || this.trashingOriginals) return;
+    this.trashingOriginals = true;
     this.error = "";
     try {
       const count = await api.trashImportOriginals(originals);
       this.importToast = {
-        message: `Moved ${count} ${count === 1 ? "original" : "originals"} to Trash`,
+        message: formatTrashedOriginalsToast(count),
         verifiedOriginals: [],
       };
     } catch (cause) {
       this.error = errorMessage(cause);
+    } finally {
+      this.trashingOriginals = false;
     }
   }
 
@@ -108,10 +112,15 @@ class InboxStore {
     this.importToast = null;
   }
 
+  dismissError() {
+    this.error = "";
+  }
+
   reset() {
     this.items = [];
     this.loading = false;
     this.importing = false;
+    this.trashingOriginals = false;
     this.error = "";
     this.importToast = null;
   }

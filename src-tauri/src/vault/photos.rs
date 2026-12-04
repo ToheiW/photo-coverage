@@ -1,21 +1,13 @@
 use crate::faces::{BACKFILL, FACE_CHIP, REVIEW_QUEUE, WAS_FACE};
 use crate::reports;
-use crate::vault::{OpenedVault, TrashAdapter, ASSETS_DIR_NAME};
-use rusqlite::{params, OptionalExtension};
+use crate::vault::{
+    is_managed_asset_path, prune_empty_ancestors, OpenedVault, TrashAdapter, ASSETS_DIR_NAME,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
-use std::fs;
-use std::path::{Component, Path};
+use std::path::{Path, PathBuf};
 
-/// Moves one or more photos into `target_activity_id` without moving files on disk.
-///
-/// Clears Report selections (clearing Done and recording a report notice), keeps
-/// `photo_tags` for students present on the destination Roster while dropping
-/// tags for students absent from it, demotes kept face-bound tags to
-/// `was a face tag`, deletes activity-scoped `faces`, resets face analysis
-/// columns, leaves manual Coverage counts untouched on both activities, and
-/// adjusts the destination activity's `face_jobs` cursor so the Analysis job
-/// picks up the moved photos.
-fn dedup_ids(photo_ids: &[i64]) -> Vec<i64> {
+pub(crate) fn dedup_ids(photo_ids: &[i64]) -> Vec<i64> {
     let mut seen = HashSet::new();
     let mut unique = Vec::with_capacity(photo_ids.len());
     for &id in photo_ids {
@@ -26,22 +18,56 @@ fn dedup_ids(photo_ids: &[i64]) -> Vec<i64> {
     unique
 }
 
+pub(crate) fn ensure_activity_exists(conn: &Connection, activity_id: i64) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
+            params![activity_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if !exists {
+        return Err("That activity no longer exists.".to_string());
+    }
+    Ok(())
+}
+
+/// Ensures the destination activity's Analysis job cursor is rewound before
+/// `min_photo_id` and re-armed from `done` -> `idle` so newly moved/assigned
+/// photos are never skipped (ADR 0006).
+pub(crate) fn rewind_face_job_cursor(
+    tx: &rusqlite::Transaction<'_>,
+    activity_id: i64,
+    min_photo_id: i64,
+) -> Result<(), String> {
+    let rewind_cursor = min_photo_id.saturating_sub(1);
+    tx.execute(
+        "UPDATE face_jobs
+         SET cursor_photo_id = MIN(cursor_photo_id, ?2),
+             status = CASE WHEN status = 'done' THEN 'idle' ELSE status END,
+             updated_at = datetime('now')
+         WHERE activity_id = ?1",
+        params![activity_id, rewind_cursor],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Moves one or more photos into `target_activity_id` without moving files on disk.
+///
+/// Clears Report selections (clearing Done and recording a report notice), keeps
+/// `photo_tags` for students present on the destination Roster while dropping
+/// tags for students absent from it, demotes kept face-bound tags to
+/// `was a face tag`, deletes activity-scoped `faces`, resets face analysis
+/// columns, leaves manual Coverage counts untouched on both activities, and
+/// adjusts the destination activity's `face_jobs` cursor so the Analysis job
+/// picks up the moved photos.
 pub fn move_photos_to_activity(
     vault: &mut OpenedVault,
     photo_ids: &[i64],
     target_activity_id: i64,
 ) -> Result<usize, String> {
-    let target_exists: bool = vault
-        .conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
-            params![target_activity_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    if !target_exists {
-        return Err("That activity no longer exists.".to_string());
-    }
+    ensure_activity_exists(&vault.conn, target_activity_id)?;
 
     let unique_ids = dedup_ids(photo_ids);
     if unique_ids.is_empty() {
@@ -123,16 +149,7 @@ pub fn move_photos_to_activity(
 
     // Ensure destination Analysis job does not skip moved photos whose IDs are <= cursor_photo_id.
     if let Some(min_moved_id) = movable_ids.iter().copied().min() {
-        let rewind_cursor = min_moved_id.saturating_sub(1);
-        tx.execute(
-            "UPDATE face_jobs
-             SET cursor_photo_id = MIN(cursor_photo_id, ?2),
-                 status = CASE WHEN status = 'done' THEN 'idle' ELSE status END,
-                 updated_at = datetime('now')
-             WHERE activity_id = ?1",
-            params![target_activity_id, rewind_cursor],
-        )
-        .map_err(|error| error.to_string())?;
+        rewind_face_job_cursor(&tx, target_activity_id, min_moved_id)?;
     }
 
     tx.commit().map_err(|error| error.to_string())?;
@@ -218,85 +235,120 @@ pub fn move_photos_to_unassigned(
     Ok(assigned_ids.len())
 }
 
-fn is_managed_photo_path(stored: &str) -> bool {
-    if stored.is_empty() || stored.contains('\0') || stored.contains('\\') || stored.starts_with('/')
-    {
-        return false;
-    }
-    let path = Path::new(stored);
-    if path.is_absolute() {
-        return false;
-    }
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_string_lossy()),
-            _ => return false,
-        }
-    }
-    parts.len() >= 4 && parts[0] == ASSETS_DIR_NAME && parts[1] == "photos"
+pub fn is_managed_photo_path(stored: &str) -> bool {
+    is_managed_asset_path(stored, &["photos"])
 }
 
-fn prune_empty_photo_dirs(mut dir: Option<&Path>, stop_at: &Path) {
-    while let Some(current) = dir {
-        if current == stop_at || !current.starts_with(stop_at) {
-            break;
-        }
-        if fs::remove_dir(current).is_err() {
-            break;
-        }
-        dir = current.parent();
-    }
+pub struct TrashTarget {
+    pub photo_id: i64,
+    pub managed_abs: Option<PathBuf>,
 }
 
-/// Moves a photo's managed file to OS Trash via `TrashAdapter`, removes its
-/// database row, and fires any Report notice / Done reset.
+/// Resolves the database rows to trash so callers can perform OS Trash I/O
+/// outside the SQLite connection lock.
+pub fn collect_trash_targets(
+    conn: &Connection,
+    vault_root: &Path,
+    photo_ids: &[i64],
+) -> Result<Vec<TrashTarget>, String> {
+    let unique_ids = dedup_ids(photo_ids);
+    let mut targets = Vec::with_capacity(unique_ids.len());
+    for photo_id in unique_ids {
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT path FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if let Some(stored) = stored {
+            let managed_abs = if is_managed_photo_path(&stored) {
+                Some(vault_root.join(&stored))
+            } else {
+                None
+            };
+            targets.push(TrashTarget {
+                photo_id,
+                managed_abs,
+            });
+        }
+    }
+    Ok(targets)
+}
+
+/// Executes OS Trash calls for `targets` and prunes emptied ID-scoped folders.
+/// Returns `(trashed_ids, first_error)` so the caller can delete DB rows for
+/// every item already trashed before propagating any mid-batch error.
+pub fn trash_target_files(
+    vault_root: &Path,
+    targets: &[TrashTarget],
+    trash: &dyn TrashAdapter,
+) -> (Vec<i64>, Option<String>) {
+    let photos_root = vault_root.join(ASSETS_DIR_NAME).join("photos");
+    let mut trashed_ids = Vec::with_capacity(targets.len());
+    for target in targets {
+        if let Some(ref abs) = target.managed_abs {
+            if abs.exists() {
+                if let Err(error) = trash.trash(abs) {
+                    return (trashed_ids, Some(error));
+                }
+                prune_empty_ancestors(abs.parent(), &photos_root);
+            }
+        }
+        trashed_ids.push(target.photo_id);
+    }
+    (trashed_ids, None)
+}
+
+/// Deletes database rows (and records Report notices / Done resets) for all
+/// `photo_ids` whose files have been trashed.
+pub fn delete_trashed_photo_rows(conn: &mut Connection, photo_ids: &[i64]) -> Result<(), String> {
+    if photo_ids.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction().map_err(|error| error.to_string())?;
+    reports::forget_photos(&tx, photo_ids)?;
+    for &photo_id in photo_ids {
+        tx.execute("DELETE FROM photos WHERE id = ?1", params![photo_id])
+            .map_err(|error| error.to_string())?;
+    }
+    tx.commit().map_err(|error| error.to_string())
+}
+
+/// Moves one or more photos' managed files to OS Trash via `TrashAdapter`,
+/// removes their database rows (clearing any Report selections with notice),
+/// and prunes emptied ID-scoped photo folders inside `assets/photos/`.
+///
+/// If a mid-batch Trash call fails, database rows for any items already moved
+/// to Trash are still deleted so SQLite never retains ghost rows.
+#[cfg(test)]
+pub fn trash_photos(
+    vault: &mut OpenedVault,
+    photo_ids: &[i64],
+    trash: &dyn TrashAdapter,
+) -> Result<usize, String> {
+    let targets = collect_trash_targets(&vault.conn, &vault.root, photo_ids)?;
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let (trashed_ids, trash_err) = trash_target_files(&vault.root, &targets, trash);
+    delete_trashed_photo_rows(&mut vault.conn, &trashed_ids)?;
+    if let Some(error) = trash_err {
+        return Err(error);
+    }
+    Ok(trashed_ids.len())
+}
+
+/// Moves a single photo's managed file to OS Trash via `TrashAdapter`, removes
+/// its database row, and fires any Report notice / Done reset.
+#[cfg(test)]
 pub fn trash_photo(
     vault: &mut OpenedVault,
     photo_id: i64,
     trash: &dyn TrashAdapter,
 ) -> Result<(), String> {
-    let stored: Option<String> = vault
-        .conn
-        .query_row(
-            "SELECT path FROM photos WHERE id = ?1",
-            params![photo_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| error.to_string())?;
-
-    let Some(stored) = stored else {
-        return Ok(());
-    };
-
-    let managed_abs = if is_managed_photo_path(&stored) {
-        Some(vault.root.join(&stored))
-    } else {
-        None
-    };
-
-    if let Some(ref abs) = managed_abs {
-        if abs.exists() {
-            trash.trash(abs)?;
-        }
-    }
-
-    let tx = vault
-        .conn
-        .transaction()
-        .map_err(|error| error.to_string())?;
-    reports::forget_photos(&tx, &[photo_id])?;
-    tx.execute("DELETE FROM photos WHERE id = ?1", params![photo_id])
-        .map_err(|error| error.to_string())?;
-    tx.commit().map_err(|error| error.to_string())?;
-
-    if let Some(ref abs) = managed_abs {
-        let stop_at = vault.root.join(ASSETS_DIR_NAME).join("photos");
-        prune_empty_photo_dirs(abs.parent(), &stop_at);
-    }
-
-    Ok(())
+    trash_photos(vault, &[photo_id], trash).map(|_| ())
 }
 
 #[cfg(test)]
@@ -306,6 +358,7 @@ mod tests {
     use crate::faces;
     use crate::vault::init_new_vault;
     use crate::vault::tests::FakeTrashAdapter;
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -742,6 +795,60 @@ mod tests {
             )
             .unwrap();
         assert!(!missing_in_db);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn partial_trash_failure_removes_already_trashed_rows_and_rejects_traversal_paths() {
+        struct FailOnSecondTrash {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl TrashAdapter for FailOnSecondTrash {
+            fn trash(&self, path: &Path) -> Result<(), String> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 1 {
+                    return Err("Simulated Trash failure on second file".to_string());
+                }
+                fs::remove_file(path).map_err(|e| e.to_string())
+            }
+        }
+
+        assert!(!is_managed_photo_path("assets/photos/../secret.jpg"));
+        assert!(!is_managed_photo_path("/abs/assets/photos/1/a.jpg"));
+        assert!(is_managed_photo_path("assets/photos/1/a.jpg"));
+
+        let root = scratch_dir("partial-trash");
+        let app_data = root.join("app-data");
+        let vault_dir = root.join("Vault");
+        let mut vault = init_new_vault(&app_data, &vault_dir).unwrap();
+
+        let (p1, _, abs1) = add_managed_photo(&vault, None, "one.jpg");
+        let (p2, _, abs2) = add_managed_photo(&vault, None, "two.jpg");
+
+        let failing_trash = FailOnSecondTrash {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let err = trash_photos(&mut vault, &[p1, p2], &failing_trash)
+            .err()
+            .unwrap();
+        assert!(err.contains("Simulated Trash failure"));
+
+        // p1 was trashed before failure -> its DB row must be gone (no ghost row).
+        assert!(!abs1.exists());
+        let p1_exists: bool = vault
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1)", params![p1], |r| r.get(0))
+            .unwrap();
+        assert!(!p1_exists);
+
+        // p2 failed to trash -> both its file and DB row must remain intact.
+        assert!(abs2.is_file());
+        let p2_exists: bool = vault
+            .conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1)", params![p2], |r| r.get(0))
+            .unwrap();
+        assert!(p2_exists);
 
         fs::remove_dir_all(&root).unwrap();
     }

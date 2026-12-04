@@ -1,21 +1,12 @@
 use crate::dock_drop::DockDropBuffer;
 use crate::vault::inbox::{self, InboxItem, TriageOutcome};
-use crate::vault::intake::VerifiedOriginals;
+use crate::vault::intake::{self, ImportOutcome, VerifiedOriginals};
 use crate::vault::TrashAdapter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 use super::{lock, CmdResult, Db};
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportInboxOutcome {
-    pub added: usize,
-    pub duplicates_skipped: usize,
-    pub non_images_skipped: usize,
-    pub verified_originals: Vec<String>,
-}
 
 #[tauri::command]
 pub async fn list_inbox(app: AppHandle) -> CmdResult<Vec<InboxItem>> {
@@ -31,27 +22,24 @@ pub async fn list_inbox(app: AppHandle) -> CmdResult<Vec<InboxItem>> {
 }
 
 #[tauri::command]
-pub async fn import_to_inbox(app: AppHandle, paths: Vec<String>) -> CmdResult<ImportInboxOutcome> {
+pub async fn import_to_inbox(app: AppHandle, paths: Vec<String>) -> CmdResult<ImportOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
         let input_paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-        let db_state = app.state::<Db>();
-        let guard = lock(&db_state)?;
-        let summary = inbox::import_to_inbox(guard.vault(), &input_paths)?;
-        drop(guard);
+        // Read vault_root + existing DB hashes briefly, then release the Db
+        // mutex before scanning, hashing, and copying files.
+        let (vault_root, existing_hashes) = {
+            let db_state = app.state::<Db>();
+            let guard = lock(&db_state)?;
+            let root = guard.root().to_path_buf();
+            let hashes = intake::load_existing_hashes(&guard)?;
+            (root, hashes)
+        };
+        let summary = inbox::import_to_inbox_with_hashes(&vault_root, existing_hashes, &input_paths)?;
 
         let originals = app.state::<VerifiedOriginals>();
         originals.record(summary.verified_originals.iter().cloned());
 
-        Ok(ImportInboxOutcome {
-            added: summary.added,
-            duplicates_skipped: summary.duplicates_skipped,
-            non_images_skipped: summary.non_images_skipped,
-            verified_originals: summary
-                .verified_originals
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-        })
+        Ok(ImportOutcome::from(summary))
     })
     .await
     .map_err(|error| format!("Inbox import task failed: {error}"))?

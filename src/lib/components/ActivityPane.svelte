@@ -97,7 +97,15 @@
 
   onMount(() =>
     onFileDrop((type, paths) => {
-      if (editOpen || rosterOpen || deleteOpen) return;
+      if (
+        editOpen ||
+        rosterOpen ||
+        deleteOpen ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        dragging = false;
+        return;
+      }
       if (type === "enter" || type === "over") {
         dragging = true;
       } else if (type === "leave") {

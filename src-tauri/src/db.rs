@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS roster (
 CREATE TABLE IF NOT EXISTS photos (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     activity_id        INTEGER REFERENCES activities(id) ON DELETE SET NULL,
-    path               TEXT NOT NULL UNIQUE,
+    path               TEXT NOT NULL,
     content_hash       TEXT,
     face_state         TEXT,
     unreadable_reason  TEXT,
@@ -175,6 +175,12 @@ pub fn migrate(conn: &Connection) -> Result<()> {
              ('English', 1), ('IB', 2), ('Art', 3);
          CREATE INDEX IF NOT EXISTS idx_activities_semester ON activities(semester_id);
          CREATE INDEX IF NOT EXISTS idx_photos_content_hash ON photos(content_hash);
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_vault_path
+             ON photos(path)
+             WHERE path NOT LIKE '/%'
+               AND path NOT LIKE '\\%'
+               AND path NOT LIKE '_:\\%'
+               AND path NOT LIKE '_:/%';
          -- This one waits for ensure_column above: older databases do not have
          -- photo_tags.face_id when the base schema is applied.
          CREATE INDEX IF NOT EXISTS idx_photo_tags_face ON photo_tags(face_id);",
@@ -234,35 +240,48 @@ fn needs_v5_photos_rebuild(conn: &Connection) -> Result<bool> {
 }
 
 /// Rebuilds `photos` for v5: nullable `activity_id` (`ON DELETE SET NULL`) for
-/// Unassigned photos, globally unique vault-relative `path`, and indexed `content_hash`.
+/// Unassigned photos, globally unique vault-relative `path` (via partial unique
+/// index so legacy external paths shared across activities survive until asset
+/// migration rewrites each row to its own ID-scoped path), and indexed `content_hash`.
 fn migrate_photos_to_v5(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "PRAGMA foreign_keys = OFF;
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let rebuild = (|| -> Result<()> {
+        conn.execute_batch(
+            "BEGIN IMMEDIATE;
 
-         CREATE TABLE photos_v5 (
-             id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-             activity_id        INTEGER REFERENCES activities(id) ON DELETE SET NULL,
-             path               TEXT NOT NULL UNIQUE,
-             content_hash       TEXT,
-             face_state         TEXT,
-             unreadable_reason  TEXT,
-             analysed_model     TEXT
-         );
-         INSERT OR IGNORE INTO photos_v5
-             (id, activity_id, path, face_state, unreadable_reason, analysed_model)
-             SELECT id, activity_id, path, face_state, unreadable_reason, analysed_model
-             FROM photos
-             ORDER BY id ASC;
-         DROP TABLE photos;
-         ALTER TABLE photos_v5 RENAME TO photos;
-         DELETE FROM photo_tags WHERE photo_id NOT IN (SELECT id FROM photos);
-         DELETE FROM report_selections WHERE photo_id NOT IN (SELECT id FROM photos);
-         DELETE FROM faces WHERE photo_id IS NOT NULL AND photo_id NOT IN (SELECT id FROM photos);
-         CREATE INDEX IF NOT EXISTS idx_photos_activity ON photos(activity_id);
-         CREATE INDEX IF NOT EXISTS idx_photos_content_hash ON photos(content_hash);
+             CREATE TABLE photos_v5 (
+                 id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                 activity_id        INTEGER REFERENCES activities(id) ON DELETE SET NULL,
+                 path               TEXT NOT NULL,
+                 content_hash       TEXT,
+                 face_state         TEXT,
+                 unreadable_reason  TEXT,
+                 analysed_model     TEXT
+             );
+             INSERT INTO photos_v5
+                 (id, activity_id, path, face_state, unreadable_reason, analysed_model)
+                 SELECT id, activity_id, path, face_state, unreadable_reason, analysed_model
+                 FROM photos
+                 ORDER BY id ASC;
+             DROP TABLE photos;
+             ALTER TABLE photos_v5 RENAME TO photos;
+             CREATE INDEX IF NOT EXISTS idx_photos_activity ON photos(activity_id);
+             CREATE INDEX IF NOT EXISTS idx_photos_content_hash ON photos(content_hash);
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_vault_path
+                 ON photos(path)
+                 WHERE path NOT LIKE '/%'
+                   AND path NOT LIKE '\\%'
+                   AND path NOT LIKE '_:\\%'
+                   AND path NOT LIKE '_:/%';
 
-         PRAGMA foreign_keys = ON;",
-    )
+             COMMIT;",
+        )
+    })();
+    if rebuild.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    let fk_restore = conn.pragma_update(None, "foreign_keys", "ON");
+    rebuild.and(fk_restore)
 }
 
 /// Older databases stored a single optional student on each photo. Move those
@@ -290,8 +309,32 @@ fn migrate_legacy_photo_tags(conn: &Connection) -> Result<()> {
     )
 }
 
+/// Inserts an activity row and snapshots the roster from currently active
+/// students on an existing connection or transaction.
+pub fn insert_activity_and_roster(
+    conn: &Connection,
+    name: &str,
+    description: Option<&str>,
+    picture_path: Option<&str>,
+    date: &str,
+    semester_id: i64,
+    category_id: Option<i64>,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO activities (name, description, picture_path, date, semester_id, category_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, description, picture_path, date, semester_id, category_id],
+    )?;
+    let id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO roster (activity_id, student_id) SELECT ?1, id FROM students WHERE active = 1",
+        params![id],
+    )?;
+    Ok(id)
+}
+
 /// Creates an activity and snapshots the roster from currently active students.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn create_activity(
     conn: &Connection,
     name: &str,
@@ -302,15 +345,14 @@ pub fn create_activity(
     category_id: Option<i64>,
 ) -> Result<i64> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "INSERT INTO activities (name, description, picture_path, date, semester_id, category_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![name, description, picture_path, date, semester_id, category_id],
-    )?;
-    let id = tx.last_insert_rowid();
-    tx.execute(
-        "INSERT INTO roster (activity_id, student_id) SELECT ?1, id FROM students WHERE active = 1",
-        params![id],
+    let id = insert_activity_and_roster(
+        &tx,
+        name,
+        description,
+        picture_path,
+        date,
+        semester_id,
+        category_id,
     )?;
     tx.commit()?;
     Ok(id)
@@ -1551,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn migrating_v4_with_duplicate_photo_paths_across_activities_cleans_up_cleanly() {
+    fn migrating_v4_with_shared_external_photo_paths_preserves_all_rows_and_fks() {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         conn.execute_batch(
@@ -1578,16 +1620,52 @@ mod tests {
                  analysed_model TEXT,
                  UNIQUE (activity_id, path)
              );
+             CREATE TABLE faces (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 photo_id INTEGER REFERENCES photos(id) ON DELETE CASCADE,
+                 student_id INTEGER REFERENCES students(id) ON DELETE CASCADE,
+                 box_x REAL NOT NULL,
+                 box_y REAL NOT NULL,
+                 box_w REAL NOT NULL,
+                 box_h REAL NOT NULL,
+                 score REAL NOT NULL,
+                 embedding BLOB,
+                 matched_student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+                 source_path TEXT,
+                 model TEXT NOT NULL,
+                 dismissed INTEGER NOT NULL DEFAULT 0,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 CHECK ((photo_id IS NULL) <> (student_id IS NULL))
+             );
              CREATE TABLE photo_tags (
                  photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                 face_id INTEGER REFERENCES faces(id) ON DELETE SET NULL,
+                 source TEXT NOT NULL DEFAULT 'manual',
                  PRIMARY KEY (photo_id, student_id)
+             );
+             CREATE TABLE face_references (
+                 student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                 face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                 added_at TEXT NOT NULL DEFAULT (datetime('now')),
+                 PRIMARY KEY (student_id, face_id)
+             );
+             CREATE TABLE face_rejections (
+                 face_id INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+                 student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                 PRIMARY KEY (face_id, student_id)
+             );
+             CREATE TABLE report_selections (
+                 student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+                 photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+                 PRIMARY KEY (student_id, photo_id)
              );
              PRAGMA user_version = 4;",
         )
         .unwrap();
 
         let ada = add_student(&conn, "Ada", true);
+        let ben = add_student(&conn, "Ben", true);
         conn.execute("INSERT INTO activities (name, date) VALUES ('A', '2026-01-01')", []).unwrap();
         let a1 = conn.last_insert_rowid();
         conn.execute("INSERT INTO activities (name, date) VALUES ('B', '2026-01-02')", []).unwrap();
@@ -1596,16 +1674,55 @@ mod tests {
         let p2 = add_photo(&conn, a2, "/tmp/shared.jpg");
         tag(&conn, p1, ada);
         tag(&conn, p2, ada);
+        conn.execute("INSERT INTO report_selections (student_id, photo_id) VALUES (?1, ?2)", params![ada, p1]).unwrap();
+        conn.execute("INSERT INTO report_selections (student_id, photo_id) VALUES (?1, ?2)", params![ada, p2]).unwrap();
+        conn.execute(
+            "INSERT INTO faces (photo_id, box_x, box_y, box_w, box_h, score, model)
+             VALUES (?1, 0.1, 0.1, 0.2, 0.2, 0.9, 'm1')",
+            params![p2],
+        )
+        .unwrap();
+        let f2 = conn.last_insert_rowid();
+        conn.execute("INSERT INTO face_references (student_id, face_id) VALUES (?1, ?2)", params![ada, f2]).unwrap();
+        conn.execute("INSERT INTO face_rejections (face_id, student_id) VALUES (?1, ?2)", params![f2, ben]).unwrap();
 
         migrate(&conn).unwrap();
 
         let photo_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
             .unwrap();
+        let tag_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM photo_tags", [], |row| row.get(0))
+            .unwrap();
+        let selection_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM report_selections", [], |row| row.get(0))
+            .unwrap();
+        let ref_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM face_references", [], |row| row.get(0))
+            .unwrap();
+        let rej_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM face_rejections", [], |row| row.get(0))
+            .unwrap();
         let fk_issues: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(photo_count, 1);
+        assert_eq!(photo_count, 2);
+        assert_eq!(tag_count, 2);
+        assert_eq!(selection_count, 2);
+        assert_eq!(ref_count, 1);
+        assert_eq!(rej_count, 1);
         assert_eq!(fk_issues, 0);
+
+        // Vault-relative paths must still be globally unique.
+        conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (?1, 'assets/photos/100/a.jpg')",
+            params![a1],
+        )
+        .unwrap();
+        let dup_vault_path = conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (?1, 'assets/photos/100/a.jpg')",
+            params![a2],
+        );
+        assert!(dup_vault_path.is_err());
     }
 }

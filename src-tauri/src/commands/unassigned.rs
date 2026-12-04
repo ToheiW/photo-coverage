@@ -1,9 +1,8 @@
 use crate::models::UnassignedPhoto;
 use crate::vault::unassigned;
-use crate::vault::TrashAdapter;
-use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
+use super::photos::trash_photos_off_lock;
 use super::{lock, CmdResult, Db};
 
 #[tauri::command]
@@ -34,12 +33,7 @@ pub async fn assign_photos_to_activity(
 
 #[tauri::command]
 pub async fn trash_photos(app: AppHandle, photo_ids: Vec<i64>) -> CmdResult<usize> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let db_state = app.state::<Db>();
-        let mut guard = lock(&db_state)?;
-        let trash = app.state::<Arc<dyn TrashAdapter>>();
-        unassigned::trash_photos(guard.vault_mut(), &photo_ids, trash.as_ref())
-    })
-    .await
-    .map_err(|error| format!("Could not move photos to Trash: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || trash_photos_off_lock(&app, &photo_ids))
+        .await
+        .map_err(|error| format!("Could not move photos to Trash: {error}"))?
 }

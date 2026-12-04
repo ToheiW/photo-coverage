@@ -1,8 +1,11 @@
 use crate::vault::intake::{
-    self, classify_filename, copy_and_verify, hash_file_blake3, load_existing_hashes,
-    sanitize_filename, ImportSummary, IntakeKind,
+    classify_filename, copy_and_verify, hash_file_blake3, load_existing_hashes, sanitize_filename,
+    ImportSummary, IntakeKind,
 };
-use crate::vault::{OpenedVault, TrashAdapter, ASSETS_DIR_NAME, INBOX_DIR_NAME};
+use crate::vault::{
+    prune_empty_ancestors, sanitize_path_name, OpenedVault, TrashAdapter, ASSETS_DIR_NAME,
+    INBOX_DIR_NAME,
+};
 use rusqlite::params;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -27,7 +30,7 @@ pub fn inbox_dir(vault_root: &Path) -> PathBuf {
 
 /// Scans `<vault>/inbox/` directly from disk with no SQLite rows created.
 /// Ignores OS noise, partial downloads, non-images, and symlinks.
-/// Loose root files are ordered newest-first; subfolder items preserve their
+/// Root-level photos are ordered newest-first; subfolder items preserve their
 /// relative subfolder path for grouped display.
 pub fn scan_inbox(vault_root: &Path) -> Result<Vec<InboxItem>, String> {
     let root = inbox_dir(vault_root);
@@ -286,16 +289,7 @@ fn collect_dir_candidates(
 }
 
 fn sanitize_segment(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .filter(|&c| c != '/' && c != '\\' && c != '\0')
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "Folder".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    sanitize_path_name(name, "Folder")
 }
 
 fn unique_inbox_destination(dir: &Path, file_name: &str) -> PathBuf {
@@ -331,21 +325,24 @@ fn unique_inbox_destination(dir: &Path, file_name: &str) -> PathBuf {
 /// overwriting, skipping exact BLAKE3 duplicates already in the Vault (managed
 /// photos or already in Inbox) or within the same drop batch, and returning
 /// external verified originals for the opt-in Trash toast.
-pub fn import_to_inbox(vault: &OpenedVault, inputs: &[PathBuf]) -> Result<ImportSummary, String> {
-    let inbox_root = inbox_dir(&vault.root);
+pub fn import_to_inbox_with_hashes(
+    vault_root: &Path,
+    mut existing_hashes: HashSet<String>,
+    inputs: &[PathBuf],
+) -> Result<ImportSummary, String> {
+    let inbox_root = inbox_dir(vault_root);
     fs::create_dir_all(&inbox_root)
         .map_err(|error| format!("Could not prepare Inbox folder: {error}"))?;
 
     let (candidates, non_images_skipped) = collect_inbox_candidates(inputs);
 
-    let mut existing_hashes = load_existing_hashes(&vault.conn)?;
-    for existing in scan_inbox(&vault.root)? {
+    for existing in scan_inbox(vault_root)? {
         if let Ok(hash) = hash_file_blake3(Path::new(&existing.path)) {
             existing_hashes.insert(hash);
         }
     }
 
-    let canon_vault = fs::canonicalize(&vault.root).unwrap_or_else(|_| vault.root.clone());
+    let canon_vault = fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
 
     let mut created_files: Vec<PathBuf> = Vec::new();
     let mut added = 0usize;
@@ -408,6 +405,12 @@ pub fn import_to_inbox(vault: &OpenedVault, inputs: &[PathBuf]) -> Result<Import
         non_images_skipped,
         verified_originals,
     })
+}
+
+#[cfg(test)]
+pub fn import_to_inbox(vault: &OpenedVault, inputs: &[PathBuf]) -> Result<ImportSummary, String> {
+    let existing_hashes = load_existing_hashes(&vault.conn)?;
+    import_to_inbox_with_hashes(&vault.root, existing_hashes, inputs)
 }
 
 /// Moves validated Inbox files to OS Trash via `TrashAdapter` and prunes any
@@ -520,7 +523,7 @@ pub fn triage_inbox_to_activity(
     )
 }
 
-/// Transactionally files validated Inbox photos into the Unassigned pool (`activity_id IS NULL`).
+/// Transactionally files validated Inbox photos into Unassigned (`activity_id IS NULL`).
 pub fn triage_inbox_to_unassigned(
     vault: &mut OpenedVault,
     relative_paths: &[String],
@@ -556,12 +559,17 @@ where
     let mut seen_paths = HashSet::new();
     for rel in relative_paths {
         let abs_src = validate_inbox_relative_path(&vault.root, rel)?;
+        let raw_name = abs_src
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| "Only supported image files can be filed from the Inbox.".to_string())?;
+        if classify_filename(raw_name) != IntakeKind::Image {
+            return Err(format!(
+                "Only supported image files can be filed from the Inbox: {raw_name}"
+            ));
+        }
+        let file_name = sanitize_filename(raw_name);
         if seen_paths.insert(abs_src.clone()) {
-            let file_name = abs_src
-                .file_name()
-                .and_then(|value| value.to_str())
-                .map(sanitize_filename)
-                .unwrap_or_else(|| "photo.jpg".to_string());
             validated.push((abs_src, file_name));
         }
     }
@@ -654,31 +662,7 @@ where
 /// Removes empty ancestor directories starting at `start_dir` walking upward,
 /// stopping strictly before `inbox_root` (never removing `inbox/` itself).
 pub fn prune_empty_inbox_ancestors(inbox_root: &Path, start_dir: Option<&Path>) {
-    let canon_inbox = fs::canonicalize(inbox_root).unwrap_or_else(|_| inbox_root.to_path_buf());
-    let mut current = start_dir.map(Path::to_path_buf);
-
-    while let Some(dir) = current {
-        let canon_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if canon_dir == canon_inbox || !canon_dir.starts_with(&canon_inbox) {
-            break;
-        }
-        let is_empty = fs::read_dir(&dir)
-            .ok()
-            .and_then(|mut entries| entries.next())
-            .is_none();
-        if !is_empty {
-            break;
-        }
-        if fs::remove_dir(&dir).is_err() {
-            break;
-        }
-        current = dir.parent().map(Path::to_path_buf);
-    }
-}
-
-#[allow(dead_code)]
-pub fn is_supported_inbox_image(path: &Path) -> bool {
-    intake::is_supported_image(path)
+    prune_empty_ancestors(start_dir, inbox_root);
 }
 
 #[cfg(test)]
@@ -1242,6 +1226,31 @@ mod tests {
         assert!(!src.exists());
         assert!(dst.is_file());
         assert_eq!(fs::read(&dst).unwrap(), b"cross-volume-bytes");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_rejects_non_image_files_upfront() {
+        let root = scratch_dir("triage-non-image");
+        let app_data = root.join("app-data");
+        let vault_dir = root.join("Vault");
+        let mut vault = init_new_vault(&app_data, &vault_dir).unwrap();
+
+        let note = inbox_dir(&vault.root).join("notes.txt");
+        fs::write(&note, b"not an image").unwrap();
+
+        let err = triage_inbox_to_unassigned(&mut vault, &["notes.txt".to_string()])
+            .err()
+            .unwrap();
+        assert!(err.contains("supported image"), "{err}");
+        assert!(note.is_file(), "rejected file must remain untouched");
+
+        let count: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
 
         fs::remove_dir_all(&root).unwrap();
     }

@@ -1,7 +1,10 @@
-use crate::vault::intake::{copy_and_verify, hash_file_blake3, sanitize_filename};
+use crate::vault::intake::{
+    copy_and_verify_allow_symlinks, hash_file_blake3_allow_symlinks, sanitize_filename,
+};
 use crate::vault::media::{copy_managed_media, remove_managed_media, MediaKind};
 use crate::vault::{
-    ensure_vault_dirs, is_sqlite_file, write_config, OpenedVault, ASSETS_DIR_NAME, VAULT_DB_NAME,
+    ensure_vault_dirs, is_sqlite_file, validate_new_vault_location, write_config, OpenedVault,
+    ASSETS_DIR_NAME, VAULT_DB_NAME,
 };
 use crate::{backup, db};
 use rusqlite::{params, Connection};
@@ -134,9 +137,7 @@ pub fn initialize_migrated_vault(
     if !legacy_db_path.is_file() || !is_sqlite_file(legacy_db_path) {
         return Err("Could not find a valid legacy database to migrate.".to_string());
     }
-    if vault_dir.exists() && !vault_dir.is_dir() {
-        return Err("Choose a folder for the Vault, not a file.".to_string());
-    }
+    validate_new_vault_location(app_data_dir, vault_dir)?;
     let vault_db_path = vault_dir.join(VAULT_DB_NAME);
     if vault_db_path.exists() {
         return Err(
@@ -157,7 +158,7 @@ pub fn initialize_migrated_vault(
 
     // Copy the legacy DB (and any WAL/SHM sidecars if present) read-only so the
     // legacy Application Support database is never opened or modified in place.
-    if let Err(error) = copy_and_verify(legacy_db_path, &vault_db_path) {
+    if let Err(error) = copy_and_verify_allow_symlinks(legacy_db_path, &vault_db_path) {
         cleanup_copied_db();
         return Err(format!("Could not copy the legacy database: {error}"));
     }
@@ -165,7 +166,7 @@ pub fn initialize_migrated_vault(
         let legacy_sidecar = sidecar_path(legacy_db_path, suffix);
         if legacy_sidecar.is_file() {
             let dst_sidecar = sidecar_path(&vault_db_path, suffix);
-            if let Err(error) = copy_and_verify(&legacy_sidecar, &dst_sidecar) {
+            if let Err(error) = copy_and_verify_allow_symlinks(&legacy_sidecar, &dst_sidecar) {
                 cleanup_copied_db();
                 return Err(format!("Could not copy the legacy database sidecar: {error}"));
             }
@@ -286,7 +287,7 @@ where
         }
         let abs = vault.resolve(&rel_path);
         if abs.is_file() {
-            let hash = hash_file_blake3(&abs)?;
+            let hash = hash_file_blake3_allow_symlinks(&abs)?;
             vault
                 .conn
                 .execute(
@@ -324,7 +325,7 @@ where
             let file_name = sanitize_filename(&display_name);
             let rel_path = format!("{ASSETS_DIR_NAME}/photos/{id}/{file_name}");
             let abs_dst = vault.root.join(&rel_path);
-            let (_bytes, content_hash) = copy_and_verify(src, &abs_dst)?;
+            let (_bytes, content_hash) = copy_and_verify_allow_symlinks(src, &abs_dst)?;
 
             if let Err(error) = vault.conn.execute(
                 "UPDATE photos SET path = ?1, content_hash = ?2 WHERE id = ?3",
@@ -344,119 +345,53 @@ where
 
     // 3. Student pictures -> assets/avatars/<id>/<token>/<filename>.
     if !cancelled {
-        for (id, legacy_path) in legacy_students {
-            if is_cancelled(cancel) {
-                cancelled = true;
-                break;
-            }
-            let src = Path::new(&legacy_path);
-            let display_name = display_file_name(src, &legacy_path);
-            progress.current_file = Some(display_name.clone());
-
-            if !src.is_file() {
-                report.missing_files.push(MissingMigrationFile {
-                    kind: MigratedAssetKind::StudentPicture,
-                    file_name: display_name,
-                    path: legacy_path,
-                });
-                progress.missing += 1;
-                progress.completed += 1;
-                on_progress(&progress);
-                continue;
-            }
-
-            let rel_path = copy_managed_media(&vault.root, MediaKind::Avatar, id, src)?;
-            if let Err(error) = vault.conn.execute(
-                "UPDATE students SET picture_path = ?1 WHERE id = ?2",
-                params![&rel_path, id],
-            ) {
-                remove_managed_media(&vault.root, &rel_path);
-                return Err(error.to_string());
-            }
-
-            report.student_pictures_migrated += 1;
-            progress.migrated += 1;
-            progress.completed += 1;
-            on_progress(&progress);
-        }
+        let migrated = migrate_media_rows(
+            vault,
+            legacy_students,
+            MigratedAssetKind::StudentPicture,
+            MediaKind::Avatar,
+            "UPDATE students SET picture_path = ?1 WHERE id = ?2",
+            cancel,
+            &mut cancelled,
+            &mut report.missing_files,
+            &mut progress,
+            &mut on_progress,
+        )?;
+        report.student_pictures_migrated += migrated;
     }
 
     // 4. Activity covers -> assets/covers/<id>/<token>/<filename>.
     if !cancelled {
-        for (id, legacy_path) in legacy_activities {
-            if is_cancelled(cancel) {
-                cancelled = true;
-                break;
-            }
-            let src = Path::new(&legacy_path);
-            let display_name = display_file_name(src, &legacy_path);
-            progress.current_file = Some(display_name.clone());
-
-            if !src.is_file() {
-                report.missing_files.push(MissingMigrationFile {
-                    kind: MigratedAssetKind::ActivityCover,
-                    file_name: display_name,
-                    path: legacy_path,
-                });
-                progress.missing += 1;
-                progress.completed += 1;
-                on_progress(&progress);
-                continue;
-            }
-
-            let rel_path = copy_managed_media(&vault.root, MediaKind::Cover, id, src)?;
-            if let Err(error) = vault.conn.execute(
-                "UPDATE activities SET picture_path = ?1 WHERE id = ?2",
-                params![&rel_path, id],
-            ) {
-                remove_managed_media(&vault.root, &rel_path);
-                return Err(error.to_string());
-            }
-
-            report.activity_covers_migrated += 1;
-            progress.migrated += 1;
-            progress.completed += 1;
-            on_progress(&progress);
-        }
+        let migrated = migrate_media_rows(
+            vault,
+            legacy_activities,
+            MigratedAssetKind::ActivityCover,
+            MediaKind::Cover,
+            "UPDATE activities SET picture_path = ?1 WHERE id = ?2",
+            cancel,
+            &mut cancelled,
+            &mut report.missing_files,
+            &mut progress,
+            &mut on_progress,
+        )?;
+        report.activity_covers_migrated += migrated;
     }
 
     // 5. Enrolment faces -> assets/enrolments/<id>/<filename>.
     if !cancelled {
-        for (id, legacy_path) in legacy_faces {
-            if is_cancelled(cancel) {
-                cancelled = true;
-                break;
-            }
-            let src = Path::new(&legacy_path);
-            let display_name = display_file_name(src, &legacy_path);
-            progress.current_file = Some(display_name.clone());
-
-            if !src.is_file() {
-                report.missing_files.push(MissingMigrationFile {
-                    kind: MigratedAssetKind::EnrolmentFace,
-                    file_name: display_name,
-                    path: legacy_path,
-                });
-                progress.missing += 1;
-                progress.completed += 1;
-                on_progress(&progress);
-                continue;
-            }
-
-            let rel_path = copy_managed_media(&vault.root, MediaKind::Enrolment, id, src)?;
-            if let Err(error) = vault.conn.execute(
-                "UPDATE faces SET source_path = ?1 WHERE id = ?2",
-                params![&rel_path, id],
-            ) {
-                remove_managed_media(&vault.root, &rel_path);
-                return Err(error.to_string());
-            }
-
-            report.enrolment_faces_migrated += 1;
-            progress.migrated += 1;
-            progress.completed += 1;
-            on_progress(&progress);
-        }
+        let migrated = migrate_media_rows(
+            vault,
+            legacy_faces,
+            MigratedAssetKind::EnrolmentFace,
+            MediaKind::Enrolment,
+            "UPDATE faces SET source_path = ?1 WHERE id = ?2",
+            cancel,
+            &mut cancelled,
+            &mut report.missing_files,
+            &mut progress,
+            &mut on_progress,
+        )?;
+        report.enrolment_faces_migrated += migrated;
     }
 
     if !cancelled {
@@ -464,6 +399,58 @@ where
     }
 
     Ok(report)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn migrate_media_rows<F>(
+    vault: &OpenedVault,
+    rows: Vec<(i64, String)>,
+    asset_kind: MigratedAssetKind,
+    media_kind: MediaKind,
+    update_sql: &str,
+    cancel: Option<&AtomicBool>,
+    cancelled: &mut bool,
+    missing_files: &mut Vec<MissingMigrationFile>,
+    progress: &mut MigrationProgress,
+    on_progress: &mut F,
+) -> Result<usize, String>
+where
+    F: FnMut(&MigrationProgress),
+{
+    let mut migrated = 0usize;
+    for (id, legacy_path) in rows {
+        if is_cancelled(cancel) {
+            *cancelled = true;
+            break;
+        }
+        let src = Path::new(&legacy_path);
+        let display_name = display_file_name(src, &legacy_path);
+        progress.current_file = Some(display_name.clone());
+
+        if !src.is_file() {
+            missing_files.push(MissingMigrationFile {
+                kind: asset_kind,
+                file_name: display_name,
+                path: legacy_path,
+            });
+            progress.missing += 1;
+            progress.completed += 1;
+            on_progress(progress);
+            continue;
+        }
+
+        let rel_path = copy_managed_media(&vault.root, media_kind, id, src)?;
+        if let Err(error) = vault.conn.execute(update_sql, params![&rel_path, id]) {
+            remove_managed_media(&vault.root, &rel_path);
+            return Err(error.to_string());
+        }
+
+        migrated += 1;
+        progress.migrated += 1;
+        progress.completed += 1;
+        on_progress(progress);
+    }
+    Ok(migrated)
 }
 
 fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
@@ -519,6 +506,7 @@ fn query_unhashed_managed_photos(conn: &Connection) -> Result<Vec<(i64, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::intake::hash_file_blake3;
     use crate::vault::{discover, open_existing_vault, VaultDiscovery, LEGACY_DB_NAME};
     use std::sync::atomic::AtomicU64;
 
@@ -1102,6 +1090,77 @@ mod tests {
         assert!(err.contains("already contains a Vault"));
         assert!(legacy_db.is_file());
         assert!(!crate::vault::config_path(&app_data).exists());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn migration_follows_symlinks_to_regular_files_across_all_asset_types() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch_dir("symlink-migration");
+        let app_data = root.join("app-data");
+        let pre_migration = app_data.join("pre-migration");
+        let vault_dir = root.join("Vault");
+        let external = root.join("External");
+        fs::create_dir_all(&app_data).unwrap();
+        fs::create_dir_all(&external).unwrap();
+
+        let real_photo = external.join("real_photo.jpg");
+        let real_avatar = external.join("real_avatar.jpg");
+        let real_cover = external.join("real_cover.jpg");
+        let real_enrol = external.join("real_enrol.jpg");
+        fs::write(&real_photo, b"symlink-photo-bytes").unwrap();
+        fs::write(&real_avatar, b"symlink-avatar-bytes").unwrap();
+        fs::write(&real_cover, b"symlink-cover-bytes").unwrap();
+        fs::write(&real_enrol, b"symlink-enrol-bytes").unwrap();
+
+        let link_photo = external.join("link_photo.jpg");
+        let link_avatar = external.join("link_avatar.jpg");
+        let link_cover = external.join("link_cover.jpg");
+        let link_enrol = external.join("link_enrol.jpg");
+        symlink(&real_photo, &link_photo).unwrap();
+        symlink(&real_avatar, &link_avatar).unwrap();
+        symlink(&real_cover, &link_cover).unwrap();
+        symlink(&real_enrol, &link_enrol).unwrap();
+
+        let legacy_db = app_data.join(LEGACY_DB_NAME);
+        {
+            let conn = create_legacy_v4_db(&legacy_db);
+            conn.execute(
+                "INSERT INTO students (name, picture_path) VALUES ('Ada', ?1)",
+                params![link_avatar.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            let sid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO activities (name, picture_path, date) VALUES ('Art', ?1, '2026-09-01')",
+                params![link_cover.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            let aid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO photos (activity_id, path) VALUES (?1, ?2)",
+                params![aid, link_photo.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO faces (student_id, box_x, box_y, box_w, box_h, score, source_path, model)
+                 VALUES (?1, 0.1, 0.1, 0.2, 0.2, 0.9, ?2, 'm1')",
+                params![sid, link_enrol.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+        }
+
+        let (mut vault, safety) =
+            initialize_migrated_vault(&app_data, &legacy_db, &vault_dir, &pre_migration).unwrap();
+        let report = migrate_vault_assets(&mut vault, Some(safety), |_| {}).unwrap();
+
+        assert_eq!(report.photos_migrated, 1);
+        assert_eq!(report.student_pictures_migrated, 1);
+        assert_eq!(report.activity_covers_migrated, 1);
+        assert_eq!(report.enrolment_faces_migrated, 1);
+        assert!(report.missing_files.is_empty());
 
         fs::remove_dir_all(&root).unwrap();
     }

@@ -4,12 +4,14 @@
   let {
     message,
     actionLabel,
+    actionDisabled = false,
     onaction,
     ondismiss,
     duration = DEFAULT_DURATION_MS,
   }: {
     message: string;
     actionLabel?: string;
+    actionDisabled?: boolean;
     onaction?: () => void;
     ondismiss: () => void;
     duration?: number;
@@ -28,7 +30,12 @@
   <div class="toast" role="status" aria-live="polite">
     <span class="toast-text" title={message}>{message}</span>
     {#if actionLabel && onaction}
-      <button type="button" class="toast-action" onclick={onaction}>
+      <button
+        type="button"
+        class="toast-action"
+        disabled={actionDisabled}
+        onclick={onaction}
+      >
         {actionLabel}
       </button>
     {/if}
@@ -89,8 +96,13 @@
     cursor: pointer;
   }
 
-  .toast-action:hover {
+  .toast-action:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.26);
+  }
+
+  .toast-action:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .toast-close {

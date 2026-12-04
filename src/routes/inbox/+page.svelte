@@ -4,11 +4,15 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
     errorMessage,
-    mediaUrl,
     type InboxItem,
     type TriageOutcome,
   } from "$lib/api";
   import { inbox } from "$lib/inbox.svelte";
+  import {
+    applySelectionClick,
+    pruneSelection,
+    toggleSelectionKey,
+  } from "$lib/photoSelection";
   import { unassigned } from "$lib/unassigned.svelte";
   import ActivityPickerModal, {
     type PickedActivity,
@@ -16,6 +20,8 @@
   import PhotoLightbox, {
     type LightboxItem,
   } from "$lib/components/PhotoLightbox.svelte";
+  import PhotoSelectionBar from "$lib/components/PhotoSelectionBar.svelte";
+  import PhotoTile from "$lib/components/PhotoTile.svelte";
   import StatusNotice from "$lib/components/StatusNotice.svelte";
   import UnassignedTab from "$lib/components/UnassignedTab.svelte";
 
@@ -61,7 +67,7 @@
     return groups;
   });
 
-  let looseItems = $derived(
+  let rootItems = $derived(
     inbox.items
       .filter((item) => item.subfolder === null)
       .sort(
@@ -73,13 +79,13 @@
 
   let orderedItems = $derived<InboxItem[]>([
     ...subfolderGroups.flatMap((group) => group.items),
-    ...looseItems,
+    ...rootItems,
   ]);
 
+  let orderedPaths = $derived(orderedItems.map((item) => item.relativePath));
+
   let selectedOrderedPaths = $derived(
-    orderedItems
-      .filter((item) => selectedPaths.has(item.relativePath))
-      .map((item) => item.relativePath),
+    orderedPaths.filter((rel) => selectedPaths.has(rel)),
   );
 
   let selectedCount = $derived(selectedOrderedPaths.length);
@@ -95,20 +101,18 @@
 
   $effect(() => {
     const valid = new Set(inbox.items.map((item) => item.relativePath));
-    let changed = false;
-    const next = new Set<string>();
-    for (const rel of selectedPaths) {
-      if (valid.has(rel)) {
-        next.add(rel);
-      } else {
-        changed = true;
-      }
+    const pruned = pruneSelection(
+      { selected: selectedPaths, anchor: anchorPath },
+      valid,
+    );
+    if (pruned) {
+      selectedPaths = pruned.selected;
+      anchorPath = pruned.anchor;
     }
-    if (changed) {
-      selectedPaths = next;
-    }
-    if (anchorPath && !valid.has(anchorPath)) {
-      anchorPath = null;
+    if (orderedItems.length === 0) {
+      lightboxIndex = null;
+    } else if (lightboxIndex !== null && lightboxIndex >= orderedItems.length) {
+      lightboxIndex = orderedItems.length - 1;
     }
   });
 
@@ -117,52 +121,19 @@
   }
 
   function handleTileClick(item: InboxItem, event: MouseEvent) {
-    const rel = item.relativePath;
-    if (event.shiftKey && anchorPath) {
-      const anchorIdx = orderedItems.findIndex(
-        (entry) => entry.relativePath === anchorPath,
-      );
-      const targetIdx = orderedItems.findIndex(
-        (entry) => entry.relativePath === rel,
-      );
-      if (anchorIdx >= 0 && targetIdx >= 0) {
-        const start = Math.min(anchorIdx, targetIdx);
-        const end = Math.max(anchorIdx, targetIdx);
-        const next = event.metaKey || event.ctrlKey
-          ? new Set(selectedPaths)
-          : new Set<string>();
-        for (let i = start; i <= end; i += 1) {
-          next.add(orderedItems[i].relativePath);
-        }
-        selectedPaths = next;
-        return;
-      }
-    }
-
-    if (event.metaKey || event.ctrlKey) {
-      const next = new Set(selectedPaths);
-      if (next.has(rel)) {
-        next.delete(rel);
-        if (anchorPath === rel) {
-          anchorPath =
-            orderedItems.find((entry) => next.has(entry.relativePath))
-              ?.relativePath ?? null;
-        }
-      } else {
-        next.add(rel);
-        anchorPath = rel;
-      }
-      selectedPaths = next;
-      return;
-    }
-
-    selectedPaths = new Set([rel]);
-    anchorPath = rel;
+    const next = applySelectionClick(
+      orderedPaths,
+      { selected: selectedPaths, anchor: anchorPath },
+      item.relativePath,
+      event,
+    );
+    selectedPaths = next.selected;
+    anchorPath = next.anchor;
   }
 
   function selectAll() {
-    selectedPaths = new Set(orderedItems.map((item) => item.relativePath));
-    anchorPath = orderedItems[0]?.relativePath ?? null;
+    selectedPaths = new Set(orderedPaths);
+    anchorPath = orderedPaths[0] ?? null;
   }
 
   function clearSelection() {
@@ -190,14 +161,9 @@
   function toggleLightboxSelection(lightItem: LightboxItem) {
     const match = orderedItems.find((entry) => entry.path === lightItem.path);
     if (!match) return;
-    const next = new Set(selectedPaths);
-    if (next.has(match.relativePath)) {
-      next.delete(match.relativePath);
-    } else {
-      next.add(match.relativePath);
-    }
-    selectedPaths = next;
-    anchorPath = match.relativePath;
+    const next = toggleSelectionKey(selectedPaths, match.relativePath);
+    selectedPaths = next.selected;
+    anchorPath = next.anchor;
   }
 
   onMount(() => {
@@ -242,15 +208,21 @@
   }
 
   async function discardItem(item: InboxItem) {
+    if (triaging) return;
+    triaging = true;
     actionError = "";
-    const ok = await inbox.trashItems([item.relativePath]);
-    if (!ok) return;
-    if (lightboxIndex !== null) {
-      if (orderedItems.length === 0) {
-        lightboxIndex = null;
-      } else {
-        lightboxIndex = Math.min(lightboxIndex, orderedItems.length - 1);
+    try {
+      const ok = await inbox.trashItems([item.relativePath]);
+      if (!ok) return;
+      if (lightboxIndex !== null) {
+        if (orderedItems.length === 0) {
+          lightboxIndex = null;
+        } else {
+          lightboxIndex = Math.min(lightboxIndex, orderedItems.length - 1);
+        }
       }
+    } finally {
+      triaging = false;
     }
   }
 
@@ -290,11 +262,12 @@
         selectedOrderedPaths,
         activity.id,
       );
-      if (outcome) {
-        pickerOpen = false;
-        clearSelection();
-        notice = formatTriageNotice("Assigned", `to ${activity.name}`, outcome);
+      if (!outcome) {
+        throw new Error(inbox.error || "Could not assign photos to that activity.");
       }
+      pickerOpen = false;
+      clearSelection();
+      notice = formatTriageNotice("Assigned", `to ${activity.name}`, outcome);
     } finally {
       triaging = false;
     }
@@ -422,6 +395,19 @@
 {/if}
 <StatusNotice message={notice} ondismiss={() => (notice = "")} />
 
+{#snippet photoTile(item: InboxItem)}
+  <PhotoTile
+    path={item.path}
+    fileName={item.fileName}
+    selected={isSelected(item.relativePath)}
+    disabled={triaging}
+    onselect={(event) => handleTileClick(item, event)}
+    onpreview={() => openLightbox(item)}
+    onreveal={() => void reveal(item)}
+    ontrash={() => void discardItem(item)}
+  />
+{/snippet}
+
 {#if inbox.loading}
   <p class="muted">Scanning Inbox…</p>
 {:else if orderedItems.length === 0}
@@ -455,122 +441,28 @@
         </div>
         <div class="grid">
           {#each group.items as item (item.relativePath)}
-            {@const selected = isSelected(item.relativePath)}
-            <article class="tile card" class:selected>
-              <button
-                type="button"
-                class="thumb-btn"
-                aria-label={`Select ${item.fileName}`}
-                aria-pressed={selected}
-                onclick={(event) => handleTileClick(item, event)}
-                ondblclick={() => openLightbox(item)}
-              >
-                <img src={mediaUrl(item.path)} alt={item.fileName} loading="lazy" />
-                <span class="select-check" class:checked={selected} aria-hidden="true">
-                  {selected ? "✓" : ""}
-                </span>
-              </button>
-              <div class="tile-foot">
-                <span class="filename" title={item.fileName}>{item.fileName}</span>
-                <div class="tile-actions">
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    aria-label={`Preview ${item.fileName}`}
-                    title="Preview full size"
-                    onclick={() => openLightbox(item)}
-                  >
-                    Preview
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    aria-label={`Reveal ${item.fileName} in Finder`}
-                    title="Reveal in Finder"
-                    onclick={() => void reveal(item)}
-                  >
-                    Reveal
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-btn danger"
-                    aria-label={`Move ${item.fileName} to Trash`}
-                    title="Move to Trash"
-                    onclick={() => void discardItem(item)}
-                  >
-                    Trash
-                  </button>
-                </div>
-              </div>
-            </article>
+            {@render photoTile(item)}
           {/each}
         </div>
       </section>
     {/each}
 
-    {#if looseItems.length > 0}
-      <section class="group" aria-label="Loose photos">
+    {#if rootItems.length > 0}
+      <section class="group" aria-label="Individual photos">
         {#if subfolderGroups.length > 0}
           <div class="group-head">
             <div class="group-title">
-              <h2>Loose photos</h2>
+              <h2>Individual photos</h2>
               <span class="group-count muted">
-                {looseItems.length}
-                {looseItems.length === 1 ? "photo" : "photos"}
+                {rootItems.length}
+                {rootItems.length === 1 ? "photo" : "photos"}
               </span>
             </div>
           </div>
         {/if}
         <div class="grid">
-          {#each looseItems as item (item.relativePath)}
-            {@const selected = isSelected(item.relativePath)}
-            <article class="tile card" class:selected>
-              <button
-                type="button"
-                class="thumb-btn"
-                aria-label={`Select ${item.fileName}`}
-                aria-pressed={selected}
-                onclick={(event) => handleTileClick(item, event)}
-                ondblclick={() => openLightbox(item)}
-              >
-                <img src={mediaUrl(item.path)} alt={item.fileName} loading="lazy" />
-                <span class="select-check" class:checked={selected} aria-hidden="true">
-                  {selected ? "✓" : ""}
-                </span>
-              </button>
-              <div class="tile-foot">
-                <span class="filename" title={item.fileName}>{item.fileName}</span>
-                <div class="tile-actions">
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    aria-label={`Preview ${item.fileName}`}
-                    title="Preview full size"
-                    onclick={() => openLightbox(item)}
-                  >
-                    Preview
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    aria-label={`Reveal ${item.fileName} in Finder`}
-                    title="Reveal in Finder"
-                    onclick={() => void reveal(item)}
-                  >
-                    Reveal
-                  </button>
-                  <button
-                    type="button"
-                    class="icon-btn danger"
-                    aria-label={`Move ${item.fileName} to Trash`}
-                    title="Move to Trash"
-                    onclick={() => void discardItem(item)}
-                  >
-                    Trash
-                  </button>
-                </div>
-              </div>
-            </article>
+          {#each rootItems as item (item.relativePath)}
+            {@render photoTile(item)}
           {/each}
         </div>
       </section>
@@ -579,51 +471,37 @@
 {/if}
 
 {#if selectedCount > 0}
-  <div
-    class="triage-bar"
-    role="toolbar"
-    aria-label="Inbox triage actions"
+  <PhotoSelectionBar
+    count={selectedCount}
+    ariaLabel="Inbox triage actions"
+    disabled={triaging}
+    onclear={clearSelection}
   >
-    <div class="triage-summary">
-      <strong>
-        {selectedCount} {selectedCount === 1 ? "photo" : "photos"} selected
-      </strong>
-      <button
-        type="button"
-        class="clear-link"
-        disabled={triaging}
-        onclick={clearSelection}
-      >
-        Clear
-      </button>
-    </div>
-    <div class="triage-actions">
-      <button
-        type="button"
-        class="btn primary"
-        disabled={triaging}
-        onclick={() => (pickerOpen = true)}
-      >
-        Assign to activity…
-      </button>
-      <button
-        type="button"
-        class="btn"
-        disabled={triaging}
-        onclick={() => void moveSelectedToUnassigned()}
-      >
-        Move to Unassigned
-      </button>
-      <button
-        type="button"
-        class="btn danger"
-        disabled={triaging}
-        onclick={() => void trashSelected()}
-      >
-        Move to Trash
-      </button>
-    </div>
-  </div>
+    <button
+      type="button"
+      class="btn primary"
+      disabled={triaging}
+      onclick={() => (pickerOpen = true)}
+    >
+      Assign to activity…
+    </button>
+    <button
+      type="button"
+      class="btn"
+      disabled={triaging}
+      onclick={() => void moveSelectedToUnassigned()}
+    >
+      Move to Unassigned
+    </button>
+    <button
+      type="button"
+      class="btn danger"
+      disabled={triaging}
+      onclick={() => void trashSelected()}
+    >
+      Move to Trash
+    </button>
+  </PhotoSelectionBar>
 {/if}
 
 {#if pickerOpen}
@@ -786,155 +664,6 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
     gap: 0.9rem;
-  }
-
-  .tile {
-    padding: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    border: 2px solid transparent;
-    transition: border-color var(--motion-fast) var(--ease);
-  }
-
-  .tile.selected {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent-soft);
-  }
-
-  .thumb-btn {
-    position: relative;
-    border: none;
-    padding: 0;
-    background: var(--surface-2);
-    aspect-ratio: 4 / 3;
-    width: 100%;
-    overflow: hidden;
-    cursor: pointer;
-    display: block;
-  }
-
-  .thumb-btn img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  .select-check {
-    position: absolute;
-    top: 0.45rem;
-    left: 0.45rem;
-    width: 1.35rem;
-    height: 1.35rem;
-    border-radius: 999px;
-    border: 2px solid rgba(255, 255, 255, 0.9);
-    background: rgba(28, 31, 26, 0.35);
-    color: #fff;
-    font-size: 0.78rem;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .select-check.checked {
-    border-color: var(--accent);
-    background: var(--accent);
-  }
-
-  .tile-foot {
-    padding: 0.5rem 0.65rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-  }
-
-  .filename {
-    font-size: 0.82rem;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .tile-actions {
-    display: flex;
-    gap: 0.3rem;
-  }
-
-  .icon-btn {
-    flex: 1;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink);
-    font-size: 0.74rem;
-    font-weight: 600;
-    padding: 0.25rem 0.35rem;
-    border-radius: 7px;
-    cursor: pointer;
-  }
-
-  .icon-btn:hover {
-    background: var(--surface-2);
-  }
-
-  .icon-btn.danger {
-    color: var(--danger);
-    border-color: rgba(171, 67, 43, 0.28);
-  }
-
-  .icon-btn.danger:hover {
-    background: rgba(171, 67, 43, 0.08);
-  }
-
-  .triage-bar {
-    position: sticky;
-    bottom: 1rem;
-    z-index: 20;
-    margin-top: 1.25rem;
-    padding: 0.75rem 1rem;
-    border-radius: 14px;
-    background: rgba(255, 253, 249, 0.96);
-    backdrop-filter: blur(10px);
-    border: 1px solid var(--line);
-    box-shadow: 0 12px 32px rgba(28, 31, 26, 0.16);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    flex-wrap: wrap;
-  }
-
-  .triage-summary {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.75rem;
-    font-size: 0.9rem;
-  }
-
-  .clear-link {
-    border: none;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.84rem;
-    font-weight: 600;
-    cursor: pointer;
-    padding: 0.2rem 0.35rem;
-    border-radius: 6px;
-  }
-
-  .clear-link:hover {
-    color: var(--ink);
-    background: rgba(34, 38, 31, 0.06);
-  }
-
-  .triage-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
   }
 
   .btn.danger {

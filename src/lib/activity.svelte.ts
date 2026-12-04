@@ -5,7 +5,7 @@ import {
   type ActivityDetail,
   type RosterEntry,
 } from "./api";
-import { formatImportToast } from "./importToast";
+import { formatImportToast, formatTrashedOriginalsToast } from "./importToast";
 import { isPhotographed } from "./utils";
 
 const FACE_POLL_MS = 800;
@@ -200,9 +200,7 @@ export class ActivityStore {
     try {
       const count = await api.trashImportOriginals(this.importOriginals);
       this.importOriginals = [];
-      this.importToast = `Moved ${count} ${
-        count === 1 ? "original" : "originals"
-      } to Trash`;
+      this.importToast = formatTrashedOriginalsToast(count);
     } catch (cause) {
       this.addError = errorMessage(cause);
     } finally {

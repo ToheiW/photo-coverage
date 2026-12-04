@@ -1,4 +1,4 @@
-use crate::vault::{OpenedVault, TrashAdapter, ASSETS_DIR_NAME};
+use crate::vault::{sanitize_path_name, OpenedVault, TrashAdapter, ASSETS_DIR_NAME};
 use rusqlite::params;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -45,13 +45,6 @@ pub fn classify_filename(name: &str) -> IntakeKind {
         return IntakeKind::Image;
     }
     IntakeKind::NonImage
-}
-
-#[allow(dead_code)]
-pub fn is_supported_image(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| classify_filename(name) == IntakeKind::Image)
 }
 
 pub fn collect_intake_files(inputs: &[PathBuf]) -> CollectedInputs {
@@ -136,9 +129,46 @@ pub struct ImportSummary {
     pub verified_originals: Vec<PathBuf>,
 }
 
+/// Wire payload returned to the frontend for both Activity and Inbox imports.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportOutcome {
+    pub added: usize,
+    pub duplicates_skipped: usize,
+    pub non_images_skipped: usize,
+    pub verified_originals: Vec<String>,
+}
+
+impl From<ImportSummary> for ImportOutcome {
+    fn from(summary: ImportSummary) -> Self {
+        Self {
+            added: summary.added,
+            duplicates_skipped: summary.duplicates_skipped,
+            non_images_skipped: summary.non_images_skipped,
+            verified_originals: summary
+                .verified_originals
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        }
+    }
+}
+
 pub fn hash_file_blake3(path: &Path) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    hash_file_blake3_impl(path, false)
+}
+
+pub fn hash_file_blake3_allow_symlinks(path: &Path) -> Result<String, String> {
+    hash_file_blake3_impl(path, true)
+}
+
+fn hash_file_blake3_impl(path: &Path, follow_symlinks: bool) -> Result<String, String> {
+    let meta = if follow_symlinks {
+        fs::metadata(path)
+    } else {
+        fs::symlink_metadata(path)
+    }
+    .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
     if !meta.file_type().is_file() {
         return Err(format!("Expected a regular file at {}", path.display()));
     }
@@ -160,10 +190,28 @@ pub fn hash_file_blake3(path: &Path) -> Result<String, String> {
 
 /// Copies `src` to `dst` while computing its BLAKE3 digest and verifies that
 /// `dst` exists on disk with the exact byte length of `src`. Removes any
-/// partial `dst` on failure.
+/// partial `dst` on failure. Rejects symlinks (for recursive intake / Inbox).
 pub fn copy_and_verify(src: &Path, dst: &Path) -> Result<(u64, String), String> {
-    let src_meta = fs::symlink_metadata(src)
-        .map_err(|error| format!("Could not inspect {}: {error}", src.display()))?;
+    copy_and_verify_impl(src, dst, false)
+}
+
+/// Like `copy_and_verify`, but follows symlinks to regular files (for explicit
+/// single-file copies such as avatars, covers, Enrolment faces, and legacy migration).
+pub fn copy_and_verify_allow_symlinks(src: &Path, dst: &Path) -> Result<(u64, String), String> {
+    copy_and_verify_impl(src, dst, true)
+}
+
+fn copy_and_verify_impl(
+    src: &Path,
+    dst: &Path,
+    follow_symlinks: bool,
+) -> Result<(u64, String), String> {
+    let src_meta = if follow_symlinks {
+        fs::metadata(src)
+    } else {
+        fs::symlink_metadata(src)
+    }
+    .map_err(|error| format!("Could not inspect {}: {error}", src.display()))?;
     if !src_meta.file_type().is_file() {
         return Err(format!("Cannot copy non-regular file {}", src.display()));
     }
@@ -222,27 +270,7 @@ pub fn copy_and_verify(src: &Path, dst: &Path) -> Result<(u64, String), String> 
 }
 
 pub fn sanitize_filename(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .filter(|&c| c != '/' && c != '\\' && c != '\0')
-        .collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        "photo.jpg".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-#[allow(dead_code)]
-pub fn is_inside_vault(vault_root: &Path, path: &Path) -> bool {
-    let Ok(canon_vault) = fs::canonicalize(vault_root) else {
-        return false;
-    };
-    let Ok(canon_path) = fs::canonicalize(path) else {
-        return false;
-    };
-    canon_path.starts_with(&canon_vault)
+    sanitize_path_name(name, "photo.jpg")
 }
 
 pub fn prepare_intake(inputs: &[PathBuf]) -> Result<PreparedIntake, String> {
@@ -477,7 +505,7 @@ impl VerifiedOriginals {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn import_photos_to_activity(
     vault: &mut OpenedVault,
     activity_id: i64,

@@ -102,12 +102,34 @@ impl FaceRuntime {
         }
     }
 
+    pub fn clear_vault(&self) {
+        if let Ok(mut guard) = self.vault.lock() {
+            *guard = None;
+        }
+    }
+
     fn vault_paths(&self) -> Result<VaultPaths, String> {
         self.vault
             .lock()
             .map_err(|_| "The face runtime lock is poisoned.".to_string())?
             .clone()
             .ok_or_else(|| "No Vault is open.".to_string())
+    }
+
+    /// Cancels and joins one activity's running Analysis job worker, if any.
+    pub fn stop_worker(&self, activity_id: i64) {
+        let handle = {
+            let Ok(mut workers) = self.workers.lock() else {
+                return;
+            };
+            workers.remove(&activity_id).and_then(|mut entry| {
+                entry.control.store(CANCELLED, Ordering::SeqCst);
+                entry.handle.take()
+            })
+        };
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
     }
 
     /// Cancels and joins every running Analysis job worker so switching Vaults
@@ -694,20 +716,20 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>, paths: V
             _ => {}
         }
 
-        let next: Option<(i64, String)> = conn
+        let next: Option<(i64, String, i64)> = conn
             .query_row(
-                "SELECT p.id, p.path FROM photos p
+                "SELECT p.id, p.path, j.cursor_photo_id FROM photos p
                  JOIN face_jobs j ON j.activity_id = p.activity_id
                  WHERE p.activity_id = ?1 AND p.id > j.cursor_photo_id
                  ORDER BY p.id ASC LIMIT 1",
                 params![activity_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .ok()
             .flatten();
 
-        let Some((photo_id, path)) = next else {
+        let Some((photo_id, path, prev_cursor)) = next else {
             let _ = db::set_face_job_status(&conn, activity_id, "done", None);
             break;
         };
@@ -715,41 +737,14 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>, paths: V
         let resolved = crate::vault::resolve_path(&paths.vault_root, &path);
         let outcome = runtime.with_engine(|engine| engine.analyse(&resolved, &runtime.cache_dir));
 
-        let Ok(tx) = conn.unchecked_transaction() else {
-            let _ = db::set_face_job_status(&conn, activity_id, "failed", Some("The database was busy."));
-            break;
-        };
-
-        match outcome {
-            Ok(photo) => {
-                if let Err(error) = apply_analysis(&tx, activity_id, photo_id, &photo) {
-                    let _ = fix_orphans(&tx, activity_id);
-                    let _ = tx.commit();
-                    let _ = db::set_face_job_status(&conn, activity_id, "failed", Some(&error));
-                    break;
-                }
-                let _ = tx.execute(
-                    "UPDATE photos SET face_state = 'done', unreadable_reason = NULL,
-                     analysed_model = ?2 WHERE id = ?1",
-                    params![photo_id, MODEL_ID],
-                );
-            }
-            Err(reason) => {
-                let _ = tx.execute(
-                    "UPDATE photos SET face_state = 'unreadable', unreadable_reason = ?2,
-                     analysed_model = ?3 WHERE id = ?1",
-                    params![photo_id, reason, MODEL_ID],
-                );
-            }
-        }
-
-        let _ = tx.execute(
-            "UPDATE face_jobs SET cursor_photo_id = ?2,
-             status = 'running', message = NULL, updated_at = datetime('now')
-             WHERE activity_id = ?1",
-            params![activity_id, photo_id],
-        );
-        if tx.commit().is_err() {
+        if let Err(error) = commit_worker_photo_result(
+            &conn,
+            activity_id,
+            photo_id,
+            prev_cursor,
+            outcome.as_ref().map_err(|s| s.as_str()),
+        ) {
+            let _ = db::set_face_job_status(&conn, activity_id, "failed", Some(&error));
             break;
         }
     }
@@ -762,6 +757,62 @@ fn run_worker(app: AppHandle, activity_id: i64, control: Arc<AtomicU8>, paths: V
             workers.remove(&activity_id);
         }
     }
+}
+
+/// Commits one analysed photo inside a single transaction while guarding
+/// against concurrent photo moves/unassign/deletion and concurrent cursor
+/// rewinds (ADR 0006).
+fn commit_worker_photo_result(
+    conn: &Connection,
+    activity_id: i64,
+    photo_id: i64,
+    prev_cursor: i64,
+    outcome: Result<&engine::AnalysedPhoto, &str>,
+) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|_| "The database was busy.".to_string())?;
+
+    let still_in_activity: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND activity_id = ?2)",
+            params![photo_id, activity_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+
+    if still_in_activity {
+        match outcome {
+            Ok(photo) => {
+                if let Err(error) = apply_analysis(&tx, activity_id, photo_id, photo) {
+                    let _ = fix_orphans(&tx, activity_id);
+                    let _ = tx.commit();
+                    return Err(error);
+                }
+                let _ = tx.execute(
+                    "UPDATE photos SET face_state = 'done', unreadable_reason = NULL,
+                     analysed_model = ?2 WHERE id = ?1 AND activity_id = ?3",
+                    params![photo_id, MODEL_ID, activity_id],
+                );
+            }
+            Err(reason) => {
+                let _ = tx.execute(
+                    "UPDATE photos SET face_state = 'unreadable', unreadable_reason = ?2,
+                     analysed_model = ?3 WHERE id = ?1 AND activity_id = ?4",
+                    params![photo_id, reason, MODEL_ID, activity_id],
+                );
+            }
+        }
+    }
+
+    let _ = tx.execute(
+        "UPDATE face_jobs SET cursor_photo_id = ?2,
+         status = 'running', message = NULL, updated_at = datetime('now')
+         WHERE activity_id = ?1 AND cursor_photo_id = ?3",
+        params![activity_id, photo_id, prev_cursor],
+    );
+    tx.commit()
+        .map_err(|_| "The database was busy.".to_string())
 }
 
 /// Demotes any tag that lost its face during a failed write, so a partial
@@ -1919,5 +1970,106 @@ mod tests {
         );
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn worker_commit_discards_stale_analysis_when_photo_moved_or_unassigned() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        db::migrate(&conn).unwrap();
+        let (activity_a, photo_id, _ada, _grace) = setup(&conn);
+        db::set_face_job_status(&conn, activity_a, "running", None).unwrap();
+
+        // Simulate the photo being moved to Unassigned while inference was running.
+        conn.execute(
+            "UPDATE photos SET activity_id = NULL, face_state = NULL, unreadable_reason = NULL, analysed_model = NULL WHERE id = ?1",
+            params![photo_id],
+        )
+        .unwrap();
+
+        let analysed = engine::AnalysedPhoto {
+            width: 800,
+            height: 600,
+            faces: vec![engine::DetectedFace {
+                x: 100.0,
+                y: 100.0,
+                w: 120.0,
+                h: 120.0,
+                score: 0.95,
+                sharpness: 80.0,
+                frontal: true,
+                embedding: vec![1.0, 0.0],
+                landmarks: [[0.0; 2]; 5],
+            }],
+        };
+        commit_worker_photo_result(&conn, activity_a, photo_id, 0, Ok(&analysed)).unwrap();
+
+        let (face_state, face_count): (Option<String>, i64) = (
+            conn.query_row(
+                "SELECT face_state FROM photos WHERE id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .unwrap(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM faces WHERE photo_id = ?1",
+                params![photo_id],
+                |row| row.get(0),
+            )
+            .unwrap(),
+        );
+        assert_eq!(face_state, None, "stale worker must not stamp face_state on a moved/Unassigned photo");
+        assert_eq!(face_count, 0, "stale worker must not insert faces for a moved/Unassigned photo");
+    }
+
+    #[test]
+    fn worker_commit_preserves_concurrent_cursor_rewind() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        db::migrate(&conn).unwrap();
+        let (activity_b, p1, _ada, _grace) = setup(&conn);
+        conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (?1, 'assets/photos/2/b.jpg')",
+            params![activity_b],
+        )
+        .unwrap();
+        let p2 = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO photos (activity_id, path) VALUES (?1, 'assets/photos/3/c.jpg')",
+            params![activity_b],
+        )
+        .unwrap();
+        let p3 = conn.last_insert_rowid();
+
+        // Worker picked p3 when cursor was at p2.
+        db::set_face_job_status(&conn, activity_b, "running", None).unwrap();
+        conn.execute(
+            "UPDATE face_jobs SET cursor_photo_id = ?2 WHERE activity_id = ?1",
+            params![activity_b, p2],
+        )
+        .unwrap();
+
+        // Concurrently, p1 was moved into activity_b and cursor was rewound to p1 - 1.
+        conn.execute(
+            "UPDATE face_jobs SET cursor_photo_id = ?2 WHERE activity_id = ?1",
+            params![activity_b, p1 - 1],
+        )
+        .unwrap();
+
+        let analysed = engine::AnalysedPhoto {
+            width: 800,
+            height: 600,
+            faces: vec![],
+        };
+        commit_worker_photo_result(&conn, activity_b, p3, p2, Ok(&analysed)).unwrap();
+
+        let cursor: i64 = conn
+            .query_row(
+                "SELECT cursor_photo_id FROM face_jobs WHERE activity_id = ?1",
+                params![activity_b],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(cursor, p1 - 1, "worker must not clobber a concurrent cursor rewind");
     }
 }

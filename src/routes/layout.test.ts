@@ -398,4 +398,17 @@ describe("Root layout keyboard shortcuts", () => {
       dialog.remove();
     }
   });
+
+  it("surfaces global Inbox drop errors on non-Inbox routes with a dismiss button", async () => {
+    mocks.importToInbox.mockRejectedValueOnce(new Error("Disk full while copying"));
+    render(LayoutFixture);
+    await screen.findByRole("navigation");
+
+    mocks.dropHandler?.("drop", ["/tmp/a.jpg"]);
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Disk full while copying")).toBeTruthy();
+
+    await fireEvent.click(within(alert).getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

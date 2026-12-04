@@ -79,11 +79,7 @@ pub fn backup_now(app: AppHandle, state: State<'_, Db>) -> CmdResult<BackupInfo>
 /// Restores a snapshot into the live database. A fresh snapshot of the current
 /// state is taken first, and if the restore fails it is put back.
 #[tauri::command]
-pub fn restore_backup(
-    app: AppHandle,
-    state: State<'_, Db>,
-    file_name: String,
-) -> CmdResult<()> {
+pub async fn restore_backup(app: AppHandle, file_name: String) -> CmdResult<()> {
     if file_name.contains('/') || file_name.contains('\\') || file_name.starts_with('.') {
         return Err("That is not a backup file.".to_string());
     }
@@ -93,9 +89,14 @@ pub fn restore_backup(
         return Err("That backup is no longer there.".to_string());
     }
 
-    if let Some(runtime) = app.try_state::<FaceRuntime>() {
-        runtime.stop_all_workers();
-    }
-    let mut guard = lock(&state)?;
-    vault::restore_backup_in_place(guard.vault_mut(), &source, &dir)
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(runtime) = app.try_state::<FaceRuntime>() {
+            runtime.stop_all_workers();
+        }
+        let state = app.state::<Db>();
+        let mut guard = lock(&state)?;
+        vault::restore_backup_in_place(guard.vault_mut(), &source, &dir)
+    })
+    .await
+    .map_err(|error| format!("Restore task failed: {error}"))?
 }

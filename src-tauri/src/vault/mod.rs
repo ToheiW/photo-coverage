@@ -127,9 +127,7 @@ pub fn discover(app_data_dir: &Path) -> Result<VaultDiscovery, String> {
 /// Creates a new self-contained Vault at `vault_dir` (`vault.db`, `inbox/`, `assets/`)
 /// and records it in the pointer config.
 pub fn init_new_vault(app_data_dir: &Path, vault_dir: &Path) -> Result<OpenedVault, String> {
-    if vault_dir.exists() && !vault_dir.is_dir() {
-        return Err("Choose a folder for the Vault, not a file.".to_string());
-    }
+    validate_new_vault_location(app_data_dir, vault_dir)?;
     let db_path = vault_dir.join(VAULT_DB_NAME);
     if db_path.exists() {
         return Err(
@@ -153,6 +151,62 @@ pub fn init_new_vault(app_data_dir: &Path, vault_dir: &Path) -> Result<OpenedVau
         db_path,
         conn,
     })
+}
+
+/// Validates that `vault_dir` is a safe destination for creating or migrating a
+/// new Vault: must be absolute, not a file, not inside or containing
+/// `app_data_dir`, and not nested inside an existing Vault.
+pub(crate) fn validate_new_vault_location(
+    app_data_dir: &Path,
+    vault_dir: &Path,
+) -> Result<(), String> {
+    if !vault_dir.is_absolute() {
+        return Err("Choose an absolute folder path for the Vault.".to_string());
+    }
+    if vault_dir.exists() && !vault_dir.is_dir() {
+        return Err("Choose a folder for the Vault, not a file.".to_string());
+    }
+
+    let norm_vault = normalize_for_comparison(vault_dir);
+    let norm_app_data = normalize_for_comparison(app_data_dir);
+    if norm_vault == norm_app_data
+        || norm_vault.starts_with(&norm_app_data)
+        || norm_app_data.starts_with(&norm_vault)
+    {
+        return Err(
+            "Choose a Vault folder outside Photo Coverage's application data folder.".to_string(),
+        );
+    }
+
+    let mut ancestor = norm_vault.parent();
+    while let Some(dir) = ancestor {
+        if dir.join(VAULT_DB_NAME).is_file() {
+            return Err("Cannot create a Vault inside another Vault folder.".to_string());
+        }
+        ancestor = dir.parent();
+    }
+
+    Ok(())
+}
+
+fn normalize_for_comparison(path: &Path) -> PathBuf {
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|n| n.to_os_string()) else {
+            break;
+        };
+        tail.push(name);
+        let Some(parent) = existing.parent() else {
+            break;
+        };
+        existing = parent.to_path_buf();
+    }
+    let mut base = fs::canonicalize(&existing).unwrap_or(existing);
+    for segment in tail.into_iter().rev() {
+        base.push(segment);
+    }
+    base
 }
 
 /// Opens an existing Vault folder, ensuring `inbox/` and `assets/` exist,
@@ -199,6 +253,10 @@ pub fn open_existing_vault(
 
 /// Replaces `vault.db` in place from `source` after taking a safety snapshot,
 /// leaving all managed files in `assets/` and `inbox/` untouched.
+///
+/// Advances `sqlite_sequence` past any preserved post-snapshot ID-scoped
+/// directories on disk so future imports never collide with preserved files,
+/// and backfills missing `content_hash` values for existing managed photos.
 pub fn restore_backup_in_place(
     vault: &mut OpenedVault,
     source: &Path,
@@ -211,6 +269,86 @@ pub fn restore_backup_in_place(
     }
     db::migrate(&vault.conn).map_err(|error| error.to_string())?;
     db::reset_all_analysis(&vault.conn).map_err(|error| error.to_string())?;
+
+    let max_photo_dir = max_numeric_subdir(&vault.root.join(ASSETS_DIR_NAME).join("photos"));
+    advance_sqlite_sequence(&vault.conn, "photos", max_photo_dir)?;
+    let max_enrolment_dir = max_numeric_subdir(&vault.root.join(ASSETS_DIR_NAME).join("enrolments"));
+    advance_sqlite_sequence(&vault.conn, "faces", max_enrolment_dir)?;
+
+    backfill_missing_content_hashes(vault)?;
+    Ok(())
+}
+
+fn max_numeric_subdir(dir: &Path) -> i64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i64>().ok())
+        .filter(|&id| id > 0)
+        .max()
+        .unwrap_or(0)
+}
+
+fn advance_sqlite_sequence(conn: &Connection, table: &str, min_seq: i64) -> Result<(), String> {
+    if min_seq <= 0 {
+        return Ok(());
+    }
+    let current_max: i64 = conn
+        .query_row(
+            &format!("SELECT COALESCE(MAX(id), 0) FROM {table}"),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    let target = min_seq.max(current_max);
+    let updated = conn
+        .execute(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?2) WHERE name = ?1",
+            rusqlite::params![table, target],
+        )
+        .map_err(|error| error.to_string())?;
+    if updated == 0 {
+        conn.execute(
+            "INSERT INTO sqlite_sequence (name, seq) VALUES (?1, ?2)",
+            rusqlite::params![table, target],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn backfill_missing_content_hashes(vault: &OpenedVault) -> Result<(), String> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = vault
+            .conn
+            .prepare("SELECT id, path FROM photos WHERE content_hash IS NULL")
+            .map_err(|error| error.to_string())?;
+        let mapped = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|error| error.to_string())?;
+        mapped
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+    for (id, stored) in rows {
+        if !is_managed_asset_path(&stored, &["photos"]) {
+            continue;
+        }
+        let abs = vault.resolve(&stored);
+        if abs.is_file() {
+            if let Ok(hash) = intake::hash_file_blake3_allow_symlinks(&abs) {
+                vault
+                    .conn
+                    .execute(
+                        "UPDATE photos SET content_hash = ?1 WHERE id = ?2",
+                        rusqlite::params![hash, id],
+                    )
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -255,7 +393,6 @@ pub fn resolve_preview_path(vault_root: Option<&Path>, requested: &str) -> Resul
 }
 
 /// Converts an absolute path inside `vault_root` to a portable forward-slash relative path.
-#[allow(dead_code)]
 pub fn to_vault_relative(vault_root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(vault_root).ok()?;
     let parts: Vec<String> = rel
@@ -269,6 +406,62 @@ pub fn to_vault_relative(vault_root: &Path, path: &Path) -> Option<String> {
         None
     } else {
         Some(parts.join("/"))
+    }
+}
+
+/// Returns true iff `stored` is a safe vault-relative path inside one of the
+/// specified `assets/<namespace>/...` namespaces.
+pub fn is_managed_asset_path(stored: &str, namespaces: &[&str]) -> bool {
+    if stored.is_empty() || stored.contains('\0') || stored.contains('\\') || stored.starts_with('/')
+    {
+        return false;
+    }
+    let path = Path::new(stored);
+    if path.is_absolute() {
+        return false;
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy()),
+            _ => return false,
+        }
+    }
+    parts.len() >= 4
+        && parts[0] == ASSETS_DIR_NAME
+        && namespaces.contains(&parts[1].as_ref())
+}
+
+/// Removes empty ancestor directories starting at `start_dir` walking upward,
+/// stopping strictly before `stop_at` (never removing `stop_at` itself).
+pub fn prune_empty_ancestors(start_dir: Option<&Path>, stop_at: &Path) {
+    let canon_stop = fs::canonicalize(stop_at).unwrap_or_else(|_| stop_at.to_path_buf());
+    let mut current = start_dir.map(Path::to_path_buf);
+
+    while let Some(dir) = current {
+        let canon_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if canon_dir == canon_stop || !canon_dir.starts_with(&canon_stop) {
+            break;
+        }
+        if fs::remove_dir(&dir).is_err() {
+            break;
+        }
+        current = dir.parent().map(Path::to_path_buf);
+    }
+}
+
+/// Sanitizes a single filename or folder segment by stripping path separators
+/// and null bytes, falling back to `fallback` when the result is empty or `.`/`..`.
+pub fn sanitize_path_name(name: &str, fallback: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| c != '/' && c != '\\' && c != '\0')
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -527,12 +720,12 @@ pub mod tests {
         fs::create_dir_all(&asset_dir).unwrap();
         let asset_file = asset_dir.join("new.jpg");
         fs::write(&asset_file, b"managed-photo").unwrap();
-        let inbox_file = vault_dir.join(INBOX_DIR_NAME).join("unsorted.jpg");
+        let inbox_file = vault_dir.join(INBOX_DIR_NAME).join("inbox_sample.jpg");
         fs::write(&inbox_file, b"inbox-photo").unwrap();
 
         restore_backup_in_place(&mut vault, &snap, &backups_dir).unwrap();
 
-        // DB state rolled back to the snapshot.
+        // Live database restored to the snapshot.
         let names: Vec<String> = vault
             .conn
             .prepare("SELECT name FROM students ORDER BY name")
@@ -604,6 +797,140 @@ pub mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[0].1);
         assert!(!rows[1].1);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn init_new_vault_rejects_relative_app_data_and_nested_vault_paths() {
+        let root = scratch_dir("dangerous-paths");
+        let app_data = root.join("app-data");
+        fs::create_dir_all(&app_data).unwrap();
+
+        // Relative path rejected.
+        let rel_err = init_new_vault(&app_data, Path::new("relative-vault"))
+            .err()
+            .unwrap();
+        assert!(rel_err.contains("absolute"), "{rel_err}");
+
+        // Path equal to or inside app_data_dir rejected.
+        let inside_err = init_new_vault(&app_data, &app_data.join("nested-vault"))
+            .err()
+            .unwrap();
+        assert!(inside_err.contains("application data"), "{inside_err}");
+
+        // Path containing app_data_dir rejected.
+        let parent_err = init_new_vault(&app_data, &root).err().unwrap();
+        assert!(parent_err.contains("application data"), "{parent_err}");
+
+        // Vault nested inside an existing Vault rejected.
+        let outer_vault = root.join("OuterVault");
+        let _opened = init_new_vault(&app_data, &outer_vault).unwrap();
+        let nested_err = init_new_vault(&app_data, &outer_vault.join("sub").join("InnerVault"))
+            .err()
+            .unwrap();
+        assert!(nested_err.contains("another Vault"), "{nested_err}");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restore_advances_sqlite_sequence_past_preserved_assets_and_backfills_content_hash() {
+        let root = scratch_dir("restore-seq-and-hash");
+        let app_data = root.join("app-data");
+        let vault_dir = root.join("Vault");
+        let backups_dir = root.join("Backups");
+
+        let mut vault = init_new_vault(&app_data, &vault_dir).unwrap();
+        vault
+            .conn
+            .execute("INSERT INTO semesters (name) VALUES ('Spring 2026')", [])
+            .unwrap();
+        let sem = vault.conn.last_insert_rowid();
+        let act = db::create_activity(&vault.conn, "Trip", None, None, "2026-09-01", sem, None)
+            .unwrap();
+
+        // Insert photo #1 with content_hash = NULL (as in a pre-v5 backup) and file on disk.
+        let p1_rel = "assets/photos/1/before.jpg";
+        let p1_abs = vault.resolve(p1_rel);
+        fs::create_dir_all(p1_abs.parent().unwrap()).unwrap();
+        fs::write(&p1_abs, b"before-snapshot-bytes").unwrap();
+        vault
+            .conn
+            .execute(
+                "INSERT INTO photos (id, activity_id, path, content_hash) VALUES (1, ?1, ?2, NULL)",
+                params![act, p1_rel],
+            )
+            .unwrap();
+
+        let snap = backup::write_snapshot(&vault.conn, &backups_dir).unwrap();
+
+        // Simulate post-snapshot preserved photo #42 and enrolment #17 on disk.
+        let preserved_photo = vault_dir
+            .join(ASSETS_DIR_NAME)
+            .join("photos")
+            .join("42")
+            .join("later.jpg");
+        fs::create_dir_all(preserved_photo.parent().unwrap()).unwrap();
+        fs::write(&preserved_photo, b"later-photo").unwrap();
+
+        let preserved_enrol = vault_dir
+            .join(ASSETS_DIR_NAME)
+            .join("enrolments")
+            .join("17")
+            .join("face.jpg");
+        fs::create_dir_all(preserved_enrol.parent().unwrap()).unwrap();
+        fs::write(&preserved_enrol, b"later-enrol").unwrap();
+
+        restore_backup_in_place(&mut vault, &snap, &backups_dir).unwrap();
+
+        // Next inserted photo must have id > 42, never colliding with preserved assets/photos/42/.
+        vault
+            .conn
+            .execute(
+                "INSERT INTO photos (activity_id, path) VALUES (?1, 'assets/photos/next/new.jpg')",
+                params![act],
+            )
+            .unwrap();
+        let next_photo_id = vault.conn.last_insert_rowid();
+        assert!(
+            next_photo_id > 42,
+            "expected next photo id > 42, got {next_photo_id}"
+        );
+
+        // Next inserted face must have id > 17.
+        let student_id: i64 = {
+            vault
+                .conn
+                .execute("INSERT INTO students (name) VALUES ('Ada')", [])
+                .unwrap();
+            vault.conn.last_insert_rowid()
+        };
+        vault
+            .conn
+            .execute(
+                "INSERT INTO faces (student_id, box_x, box_y, box_w, box_h, score, model)
+                 VALUES (?1, 0.1, 0.1, 0.2, 0.2, 0.9, 'm1')",
+                params![student_id],
+            )
+            .unwrap();
+        let next_face_id = vault.conn.last_insert_rowid();
+        assert!(
+            next_face_id > 17,
+            "expected next face id > 17, got {next_face_id}"
+        );
+
+        // Restored photo #1 had its missing content_hash backfilled.
+        let hash: Option<String> = vault
+            .conn
+            .query_row("SELECT content_hash FROM photos WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            hash.as_deref(),
+            Some(intake::hash_file_blake3(&p1_abs).unwrap().as_str())
+        );
 
         fs::remove_dir_all(&root).unwrap();
     }

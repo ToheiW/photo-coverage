@@ -12,7 +12,7 @@ mod preview;
 mod reports;
 mod vault;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
 
 const WINDOW_FRAME_KEY: &str = "window_frame";
@@ -84,11 +84,9 @@ fn save_window_frame(window: &tauri::Window) {
     let Some(state) = window.app_handle().try_state::<commands::Db>() else {
         return;
     };
-    if let Ok(guard) = state.0.lock() {
-        if let Some(opened) = guard.as_ref() {
-            let _ = db::set_setting(&opened.conn, WINDOW_FRAME_KEY, &raw);
-        }
-    }
+    state.with_conn(|conn| {
+        let _ = db::set_setting(conn, WINDOW_FRAME_KEY, &raw);
+    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -178,7 +176,7 @@ pub fn run() {
                 models_dir,
                 face_cache,
             ));
-            app.manage(commands::Db(Mutex::new(opened)));
+            app.manage(commands::Db::new(opened));
             let trash_adapter: Arc<dyn vault::TrashAdapter> = Arc::new(vault::OsTrashAdapter);
             app.manage(trash_adapter);
             app.manage(vault::intake::VerifiedOriginals::new());

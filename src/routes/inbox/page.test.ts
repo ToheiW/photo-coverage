@@ -190,17 +190,17 @@ afterEach(() => {
 });
 
 describe("Inbox screen", () => {
-  it("renders dropped subfolders as named groups and loose root files newest-first", async () => {
+  it("renders dropped subfolders as named groups and individual root photos newest-first", async () => {
     render(InboxPage);
 
     const sportsGroup = await screen.findByRole("region", { name: "Sports Day" });
     expect(within(sportsGroup).getByText("race.jpg")).toBeTruthy();
 
-    const looseGroup = screen.getByRole("region", { name: "Loose photos" });
-    const looseButtons = within(looseGroup).getAllByRole("button", {
+    const rootGroup = screen.getByRole("region", { name: "Individual photos" });
+    const rootButtons = within(rootGroup).getAllByRole("button", {
       name: /^Preview /,
     });
-    expect(looseButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+    expect(rootButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
       "Preview newer.jpg",
       "Preview older.jpg",
     ]);
@@ -565,5 +565,107 @@ describe("Inbox screen", () => {
 
     expect(mocks.trashPhotos).toHaveBeenCalledWith([503]);
     expect(await screen.findByText("No Unassigned photos")).toBeTruthy();
+  });
+
+  it("displays triage errors inline inside ActivityPickerModal for both Inbox and Unassigned", async () => {
+    render(InboxPage);
+
+    // 1. Inbox triage error surfaces inside ActivityPickerModal.
+    await fireEvent.click(await screen.findByRole("button", { name: "Select race.jpg" }));
+    await fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Inbox triage actions" })).getByRole(
+        "button",
+        { name: "Assign to activity…" },
+      ),
+    );
+    const picker = await screen.findByRole("dialog", { name: "Assign to activity" });
+    mocks.triageInboxToActivity.mockRejectedValueOnce(new Error("File was removed in Finder"));
+    await fireEvent.click(within(picker).getByRole("button", { name: /Sports Day/ }));
+    expect(await within(picker).findByText("File was removed in Finder")).toBeTruthy();
+
+    await fireEvent.click(within(picker).getByRole("button", { name: "Close" }));
+
+    // 2. Unassigned assignment error surfaces inside ActivityPickerModal.
+    const tablist = screen.getByRole("tablist", { name: "Inbox views" });
+    await fireEvent.click(within(tablist).getByRole("tab", { name: /Unassigned/ }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Select campus.jpg" }));
+    await fireEvent.click(
+      within(screen.getByRole("toolbar", { name: "Unassigned photo actions" })).getByRole(
+        "button",
+        { name: "Assign to activity…" },
+      ),
+    );
+    const picker2 = await screen.findByRole("dialog", { name: "Assign to activity" });
+    mocks.assignPhotosToActivity.mockRejectedValueOnce(new Error("Target activity deleted"));
+    await fireEvent.click(within(picker2).getByRole("button", { name: /Sports Day/ }));
+    expect(await within(picker2).findByText("Target activity deleted")).toBeTruthy();
+  });
+
+  it("resets stale lightboxIndex when Inbox empties externally so later refills do not reopen PhotoLightbox", async () => {
+    render(InboxPage);
+
+    await fireEvent.click(
+      await screen.findByRole("button", { name: "Preview race.jpg" }),
+    );
+    expect(screen.getByRole("dialog", { name: "Photo viewer: race.jpg" })).toBeTruthy();
+
+    // Inbox empties externally (e.g. Finder moved files out).
+    mocks.listInbox.mockResolvedValueOnce([]);
+    await inbox.load();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Later new files arrive in Inbox: PhotoLightbox must stay closed.
+    mocks.listInbox.mockResolvedValueOnce([sampleItems[0]]);
+    await inbox.load();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("guards tile Trash against concurrent clicks while triaging", async () => {
+    let resolveTrash!: (value: number) => void;
+    mocks.trashInboxItems.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolveTrash = resolve;
+        }),
+    );
+
+    render(InboxPage);
+    const trashBtn = (await screen.findByRole("button", {
+      name: "Move race.jpg to Trash",
+    })) as HTMLButtonElement;
+
+    await fireEvent.click(trashBtn);
+    expect(trashBtn.disabled).toBe(true);
+    await fireEvent.click(trashBtn);
+    expect(mocks.trashInboxItems).toHaveBeenCalledTimes(1);
+
+    resolveTrash(1);
+    await vi.waitFor(() => {
+      expect(trashBtn.disabled).toBe(false);
+    });
+  });
+
+  it("guards inbox.trashOriginals against concurrent double-clicks", async () => {
+    let resolveTrash!: (value: number) => void;
+    mocks.trashImportOriginals.mockImplementationOnce(
+      () =>
+        new Promise<number>((resolve) => {
+          resolveTrash = resolve;
+        }),
+    );
+
+    inbox.importToast = {
+      message: "Added 1 photo",
+      verifiedOriginals: ["/tmp/orig.jpg"],
+    };
+
+    const p1 = inbox.trashOriginals();
+    expect(inbox.trashingOriginals).toBe(true);
+    const p2 = inbox.trashOriginals();
+    expect(mocks.trashImportOriginals).toHaveBeenCalledTimes(1);
+
+    resolveTrash(1);
+    await Promise.all([p1, p2]);
+    expect(inbox.trashingOriginals).toBe(false);
   });
 });

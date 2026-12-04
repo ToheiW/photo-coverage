@@ -19,3 +19,7 @@ export function formatImportToast(summary: ImportSummary): string {
   }
   return parts.length > 0 ? parts.join(" · ") : "No supported photos found";
 }
+
+export function formatTrashedOriginalsToast(count: number): string {
+  return `Moved ${count} ${count === 1 ? "original" : "originals"} to Trash`;
+}

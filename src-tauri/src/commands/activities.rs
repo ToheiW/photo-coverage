@@ -219,9 +219,16 @@ pub fn update_activity(
 }
 
 #[tauri::command]
-pub fn delete_activity(state: State<'_, Db>, id: i64) -> CmdResult<()> {
-    let mut conn = lock(&state)?;
-    crate::vault::media::delete_activity(conn.vault_mut(), id)
+pub async fn delete_activity(app: tauri::AppHandle, id: i64) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        app.state::<crate::faces::FaceRuntime>().stop_worker(id);
+        let state = app.state::<Db>();
+        let mut conn = lock(&state)?;
+        crate::vault::media::delete_activity(conn.vault_mut(), id)
+    })
+    .await
+    .map_err(|error| format!("Background task failed: {error}"))?
 }
 
 #[tauri::command]

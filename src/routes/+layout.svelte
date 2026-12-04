@@ -84,17 +84,21 @@
       }
     })
       .then((unlisten) => {
-        if (disposed || destroyed) unlisten();
-        else unlisteners.push(unlisten);
-      })
-      .catch(() => {});
-
-    void api
-      .takePendingDockDrops()
-      .then((pending) => {
-        if (!disposed && !destroyed && pending.length > 0) {
-          void inbox.importPaths(pending);
+        if (disposed || destroyed) {
+          unlisten();
+          return;
         }
+        unlisteners.push(unlisten);
+        // Drain cold-launch Dock drops only after the live listener is
+        // attached so frontend_ready never flips before listen() resolves.
+        void api
+          .takePendingDockDrops()
+          .then((pending) => {
+            if (!disposed && !destroyed && pending.length > 0) {
+              void inbox.importPaths(pending);
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
   }
@@ -211,6 +215,19 @@
   </header>
 
   <main class="container">
+    {#if inbox.error && !path.startsWith("/inbox")}
+      <div class="banner-error global-inbox-error" role="alert">
+        <span>{inbox.error}</span>
+        <button
+          type="button"
+          class="error-dismiss"
+          aria-label="Dismiss error"
+          onclick={() => inbox.dismissError()}
+        >
+          ✕
+        </button>
+      </div>
+    {/if}
     {@render children()}
   </main>
 
@@ -227,8 +244,11 @@
     <Toast
       message={inbox.importToast.message}
       actionLabel={inbox.importToast.verifiedOriginals.length > 0
-        ? "Move originals to Trash"
+        ? inbox.trashingOriginals
+          ? "Moving…"
+          : "Move originals to Trash"
         : undefined}
+      actionDisabled={inbox.trashingOriginals}
       onaction={inbox.importToast.verifiedOriginals.length > 0
         ? () => void inbox.trashOriginals()
         : undefined}
@@ -391,5 +411,28 @@
     justify-content: center;
     gap: 0.75rem;
     padding: 2rem;
+  }
+
+  .global-inbox-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+
+  .error-dismiss {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0.15rem 0.35rem;
+    border-radius: 6px;
+  }
+
+  .error-dismiss:hover {
+    background: rgba(171, 67, 43, 0.12);
   }
 </style>
