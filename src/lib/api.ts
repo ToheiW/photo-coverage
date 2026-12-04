@@ -242,6 +242,12 @@ export interface InboxItem {
   sizeBytes: number;
 }
 
+export interface TriageOutcome {
+  moved: number;
+  duplicatesSkipped: number;
+  photoIds: number[];
+}
+
 export interface BackupInfo {
   fileName: string;
   sizeBytes: number;
@@ -407,6 +413,13 @@ export const api = {
   listInbox: () => invoke<InboxItem[]>("list_inbox"),
   importToInbox: (paths: string[]) =>
     invoke<ImportSummary>("import_to_inbox", { paths }),
+  triageInboxToActivity: (relativePaths: string[], activityId: number) =>
+    invoke<TriageOutcome>("triage_inbox_to_activity", {
+      relativePaths,
+      activityId,
+    }),
+  triageInboxToUnassigned: (relativePaths: string[]) =>
+    invoke<TriageOutcome>("triage_inbox_to_unassigned", { relativePaths }),
   trashInboxItems: (relativePaths: string[]) =>
     invoke<number>("trash_inbox_items", { relativePaths }),
   takePendingDockDrops: () => invoke<string[]>("take_pending_dock_drops"),

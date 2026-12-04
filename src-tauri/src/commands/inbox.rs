@@ -1,5 +1,5 @@
 use crate::dock_drop::DockDropBuffer;
-use crate::vault::inbox::{self, InboxItem};
+use crate::vault::inbox::{self, InboxItem, TriageOutcome};
 use crate::vault::intake::VerifiedOriginals;
 use crate::vault::TrashAdapter;
 use std::path::PathBuf;
@@ -55,6 +55,35 @@ pub async fn import_to_inbox(app: AppHandle, paths: Vec<String>) -> CmdResult<Im
     })
     .await
     .map_err(|error| format!("Inbox import task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn triage_inbox_to_activity(
+    app: AppHandle,
+    relative_paths: Vec<String>,
+    activity_id: i64,
+) -> CmdResult<TriageOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_state = app.state::<Db>();
+        let mut guard = lock(&db_state)?;
+        inbox::triage_inbox_to_activity(guard.vault_mut(), &relative_paths, activity_id)
+    })
+    .await
+    .map_err(|error| format!("Could not assign Inbox photos to activity: {error}"))?
+}
+
+#[tauri::command]
+pub async fn triage_inbox_to_unassigned(
+    app: AppHandle,
+    relative_paths: Vec<String>,
+) -> CmdResult<TriageOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db_state = app.state::<Db>();
+        let mut guard = lock(&db_state)?;
+        inbox::triage_inbox_to_unassigned(guard.vault_mut(), &relative_paths)
+    })
+    .await
+    .map_err(|error| format!("Could not move Inbox photos to Unassigned: {error}"))?
 }
 
 #[tauri::command]

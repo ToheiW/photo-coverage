@@ -22,7 +22,7 @@
     activity?: ActivitySummary | null;
     defaultSemesterId?: number | null;
     onclose: () => void;
-    onsaved: (id: number) => void;
+    onsaved: (id: number, name?: string) => void;
   } = $props();
 
   let name = $state(untrack(() => activity?.name ?? ""));
@@ -84,10 +84,10 @@
     try {
       if (activity) {
         await api.updateActivity(activity.id, input);
-        onsaved(activity.id);
+        onsaved(activity.id, input.name);
       } else {
         const id = await api.createActivity(input);
-        onsaved(id);
+        onsaved(id, input.name);
       }
     } catch (cause) {
       error = errorMessage(cause);

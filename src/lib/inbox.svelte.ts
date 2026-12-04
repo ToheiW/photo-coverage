@@ -1,4 +1,4 @@
-import { api, errorMessage, type InboxItem } from "./api";
+import { api, errorMessage, type InboxItem, type TriageOutcome } from "./api";
 import { formatImportToast } from "./importToast";
 
 export interface InboxImportToast {
@@ -57,6 +57,37 @@ class InboxStore {
       };
     } catch (cause) {
       this.error = errorMessage(cause);
+    }
+  }
+
+  async triageToActivity(
+    relativePaths: string[],
+    activityId: number,
+  ): Promise<TriageOutcome | null> {
+    if (relativePaths.length === 0) return null;
+    this.error = "";
+    try {
+      const outcome = await api.triageInboxToActivity(relativePaths, activityId);
+      this.items = await api.listInbox();
+      return outcome;
+    } catch (cause) {
+      this.error = errorMessage(cause);
+      return null;
+    }
+  }
+
+  async triageToUnassigned(
+    relativePaths: string[],
+  ): Promise<TriageOutcome | null> {
+    if (relativePaths.length === 0) return null;
+    this.error = "";
+    try {
+      const outcome = await api.triageInboxToUnassigned(relativePaths);
+      this.items = await api.listInbox();
+      return outcome;
+    } catch (cause) {
+      this.error = errorMessage(cause);
+      return null;
     }
   }
 

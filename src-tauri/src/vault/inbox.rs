@@ -2,7 +2,8 @@ use crate::vault::intake::{
     self, classify_filename, copy_and_verify, hash_file_blake3, load_existing_hashes,
     sanitize_filename, ImportSummary, IntakeKind,
 };
-use crate::vault::{OpenedVault, TrashAdapter, INBOX_DIR_NAME};
+use crate::vault::{OpenedVault, TrashAdapter, ASSETS_DIR_NAME, INBOX_DIR_NAME};
+use rusqlite::params;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::fs;
@@ -438,6 +439,218 @@ pub fn trash_inbox_items(
     Ok(trashed)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriageOutcome {
+    pub moved: usize,
+    pub duplicates_skipped: usize,
+    pub photo_ids: Vec<i64>,
+}
+
+struct RelocatedFile {
+    original_inbox_path: PathBuf,
+    moved_asset_path: PathBuf,
+    asset_dir: PathBuf,
+}
+
+/// Moves `src` to `dst` using atomic rename, falling back to byte-verified copy
+/// + remove when rename fails across volumes or mount points.
+pub fn move_file_with_fallback(src: &Path, dst: &Path, expected_hash: &str) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create folder {}: {error}", parent.display()))?;
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_rename_err) => move_file_copy_verify_remove(src, dst, expected_hash),
+    }
+}
+
+fn move_file_copy_verify_remove(src: &Path, dst: &Path, expected_hash: &str) -> Result<(), String> {
+    let (_bytes, written_hash) = copy_and_verify(src, dst)?;
+    if written_hash != expected_hash {
+        let _ = fs::remove_file(dst);
+        return Err(format!(
+            "Source file changed while moving: {}",
+            src.display()
+        ));
+    }
+    if let Err(error) = fs::remove_file(src) {
+        let _ = fs::remove_file(dst);
+        return Err(format!(
+            "Could not remove Inbox source {} after verified copy: {error}",
+            src.display()
+        ));
+    }
+    Ok(())
+}
+
+fn rollback_relocated_files(relocated: &[RelocatedFile], pending_dir: Option<&Path>) {
+    if let Some(dir) = pending_dir {
+        let _ = fs::remove_dir_all(dir);
+    }
+    for entry in relocated.iter().rev() {
+        if let Some(parent) = entry.original_inbox_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if entry.moved_asset_path.is_file() {
+            if fs::rename(&entry.moved_asset_path, &entry.original_inbox_path).is_err() {
+                if let Ok((_, _)) =
+                    copy_and_verify(&entry.moved_asset_path, &entry.original_inbox_path)
+                {
+                    let _ = fs::remove_file(&entry.moved_asset_path);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&entry.asset_dir);
+    }
+}
+
+/// Transactionally files validated Inbox photos into an existing activity.
+pub fn triage_inbox_to_activity(
+    vault: &mut OpenedVault,
+    relative_paths: &[String],
+    activity_id: i64,
+) -> Result<TriageOutcome, String> {
+    triage_inbox_with_mover(
+        vault,
+        relative_paths,
+        Some(activity_id),
+        move_file_with_fallback,
+    )
+}
+
+/// Transactionally files validated Inbox photos into the Unassigned pool (`activity_id IS NULL`).
+pub fn triage_inbox_to_unassigned(
+    vault: &mut OpenedVault,
+    relative_paths: &[String],
+) -> Result<TriageOutcome, String> {
+    triage_inbox_with_mover(vault, relative_paths, None, move_file_with_fallback)
+}
+
+fn triage_inbox_with_mover<F>(
+    vault: &mut OpenedVault,
+    relative_paths: &[String],
+    target_activity_id: Option<i64>,
+    mut mover: F,
+) -> Result<TriageOutcome, String>
+where
+    F: FnMut(&Path, &Path, &str) -> Result<(), String>,
+{
+    if let Some(activity_id) = target_activity_id {
+        let activity_exists: bool = vault
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM activities WHERE id = ?1)",
+                params![activity_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if !activity_exists {
+            return Err("That activity no longer exists.".to_string());
+        }
+    }
+
+    // Validate every relative path upfront before modifying any file or DB row.
+    let mut validated: Vec<(PathBuf, String)> = Vec::with_capacity(relative_paths.len());
+    let mut seen_paths = HashSet::new();
+    for rel in relative_paths {
+        let abs_src = validate_inbox_relative_path(&vault.root, rel)?;
+        if seen_paths.insert(abs_src.clone()) {
+            let file_name = abs_src
+                .file_name()
+                .and_then(|value| value.to_str())
+                .map(sanitize_filename)
+                .unwrap_or_else(|| "photo.jpg".to_string());
+            validated.push((abs_src, file_name));
+        }
+    }
+
+    if validated.is_empty() {
+        return Ok(TriageOutcome::default());
+    }
+
+    let mut existing_hashes = load_existing_hashes(&vault.conn)?;
+    let canon_inbox =
+        fs::canonicalize(inbox_dir(&vault.root)).unwrap_or_else(|_| inbox_dir(&vault.root));
+
+    let tx = vault
+        .conn
+        .transaction()
+        .map_err(|error| error.to_string())?;
+
+    let mut relocated: Vec<RelocatedFile> = Vec::new();
+    let mut pending_dir: Option<PathBuf> = None;
+    let mut photo_ids: Vec<i64> = Vec::new();
+    let mut duplicates_skipped = 0usize;
+
+    let work_result = (|| -> Result<(), String> {
+        for (index, (abs_src, file_name)) in validated.into_iter().enumerate() {
+            let hash = hash_file_blake3(&abs_src)?;
+            if existing_hashes.contains(&hash) {
+                duplicates_skipped += 1;
+                continue;
+            }
+
+            let pending_path = format!("__pending_triage__/{index}/{hash}");
+            tx.execute(
+                "INSERT INTO photos (activity_id, path, content_hash) VALUES (?1, ?2, ?3)",
+                params![target_activity_id, pending_path, hash],
+            )
+            .map_err(|error| error.to_string())?;
+            let photo_id = tx.last_insert_rowid();
+
+            let rel_path = format!("{ASSETS_DIR_NAME}/photos/{photo_id}/{file_name}");
+            let asset_dir = vault
+                .root
+                .join(ASSETS_DIR_NAME)
+                .join("photos")
+                .join(photo_id.to_string());
+            let abs_dst = asset_dir.join(&file_name);
+            pending_dir = Some(asset_dir.clone());
+
+            mover(&abs_src, &abs_dst, &hash)?;
+            pending_dir = None;
+
+            relocated.push(RelocatedFile {
+                original_inbox_path: abs_src,
+                moved_asset_path: abs_dst,
+                asset_dir,
+            });
+
+            tx.execute(
+                "UPDATE photos SET path = ?1 WHERE id = ?2",
+                params![rel_path, photo_id],
+            )
+            .map_err(|error| error.to_string())?;
+
+            existing_hashes.insert(hash);
+            photo_ids.push(photo_id);
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = work_result {
+        rollback_relocated_files(&relocated, pending_dir.as_deref());
+        return Err(error);
+    }
+
+    if let Err(error) = tx.commit() {
+        rollback_relocated_files(&relocated, None);
+        return Err(error.to_string());
+    }
+
+    for entry in &relocated {
+        prune_empty_inbox_ancestors(&canon_inbox, entry.original_inbox_path.parent());
+    }
+
+    Ok(TriageOutcome {
+        moved: photo_ids.len(),
+        duplicates_skipped,
+        photo_ids,
+    })
+}
+
 /// Removes empty ancestor directories starting at `start_dir` walking upward,
 /// stopping strictly before `inbox_root` (never removing `inbox/` itself).
 pub fn prune_empty_inbox_ancestors(inbox_root: &Path, start_dir: Option<&Path>) {
@@ -737,6 +950,298 @@ mod tests {
         assert_eq!(count3, 1);
         assert!(inbox.is_dir());
         assert_eq!(trash.paths().len(), 3);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_to_activity_moves_files_to_id_scoped_assets_inserts_rows_and_prunes_empty_subfolders() {
+        let (root, mut vault) = setup_vault("triage-activity");
+        vault
+            .conn
+            .execute("INSERT INTO semesters (name) VALUES ('Spring 2026')", [])
+            .unwrap();
+        let sem = vault.conn.last_insert_rowid();
+        let act = db::create_activity(
+            &vault.conn,
+            "Field Trip",
+            None,
+            None,
+            "2026-09-10",
+            sem,
+            None,
+        )
+        .unwrap();
+
+        let inbox = inbox_dir(&vault.root);
+        let nested = inbox.join("Field Trip").join("Morning");
+        fs::create_dir_all(&nested).unwrap();
+        let p1 = nested.join("bus.jpg");
+        let p2 = inbox.join("loose.png");
+        fs::write(&p1, b"bus-photo-bytes").unwrap();
+        fs::write(&p2, b"loose-photo-bytes").unwrap();
+
+        let expected_hash_1 = hash_file_blake3(&p1).unwrap();
+        let expected_hash_2 = hash_file_blake3(&p2).unwrap();
+
+        let outcome = triage_inbox_to_activity(
+            &mut vault,
+            &[
+                "Field Trip/Morning/bus.jpg".to_string(),
+                "loose.png".to_string(),
+            ],
+            act,
+        )
+        .unwrap();
+
+        assert_eq!(outcome.moved, 2);
+        assert_eq!(outcome.duplicates_skipped, 0);
+        assert_eq!(outcome.photo_ids.len(), 2);
+
+        // Original inbox files are gone and empty parent subfolders are pruned,
+        // while inbox/ itself remains intact.
+        assert!(!p1.exists());
+        assert!(!p2.exists());
+        assert!(!nested.exists());
+        assert!(!inbox.join("Field Trip").exists());
+        assert!(inbox.is_dir());
+
+        // DB rows point to ID-scoped vault-relative paths under assets/photos/<id>/<filename>
+        // with matching BLAKE3 hashes and actual files on disk.
+        let rows: Vec<(i64, Option<i64>, String, Option<String>)> = vault
+            .conn
+            .prepare("SELECT id, activity_id, path, content_hash FROM photos ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1, Some(act));
+        assert_eq!(rows[0].2, format!("assets/photos/{}/bus.jpg", rows[0].0));
+        assert_eq!(rows[0].3.as_deref(), Some(expected_hash_1.as_str()));
+        assert_eq!(
+            fs::read(vault.resolve(&rows[0].2)).unwrap(),
+            b"bus-photo-bytes"
+        );
+
+        assert_eq!(rows[1].1, Some(act));
+        assert_eq!(rows[1].2, format!("assets/photos/{}/loose.png", rows[1].0));
+        assert_eq!(rows[1].3.as_deref(), Some(expected_hash_2.as_str()));
+        assert_eq!(
+            fs::read(vault.resolve(&rows[1].2)).unwrap(),
+            b"loose-photo-bytes"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_to_unassigned_moves_files_with_null_activity_and_prunes_only_emptied_subfolders()
+    {
+        let (root, mut vault) = setup_vault("triage-unassigned");
+        let inbox = inbox_dir(&vault.root);
+        let group_a = inbox.join("Trip").join("Day 1");
+        let group_b = inbox.join("Trip").join("Day 2");
+        fs::create_dir_all(&group_a).unwrap();
+        fs::create_dir_all(&group_b).unwrap();
+
+        let p1 = group_a.join("a.jpg");
+        let p2 = group_b.join("b.jpg");
+        fs::write(&p1, b"day1-photo").unwrap();
+        fs::write(&p2, b"day2-photo").unwrap();
+        let hash1 = hash_file_blake3(&p1).unwrap();
+
+        let outcome =
+            triage_inbox_to_unassigned(&mut vault, &["Trip/Day 1/a.jpg".to_string()]).unwrap();
+        assert_eq!(outcome.moved, 1);
+        assert_eq!(outcome.duplicates_skipped, 0);
+        assert_eq!(outcome.photo_ids.len(), 1);
+
+        // Day 1 is pruned, but Trip and Day 2 stay because b.jpg is still there.
+        assert!(!p1.exists());
+        assert!(!group_a.exists());
+        assert!(group_b.is_dir());
+        assert!(p2.is_file());
+
+        let (activity_id, stored_path, stored_hash): (Option<i64>, String, Option<String>) = vault
+            .conn
+            .query_row(
+                "SELECT activity_id, path, content_hash FROM photos WHERE id = ?1",
+                params![outcome.photo_ids[0]],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(activity_id, None);
+        assert_eq!(
+            stored_path,
+            format!("assets/photos/{}/a.jpg", outcome.photo_ids[0])
+        );
+        assert_eq!(stored_hash.as_deref(), Some(hash1.as_str()));
+        assert_eq!(fs::read(vault.resolve(&stored_path)).unwrap(), b"day1-photo");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_validates_target_activity_and_all_paths_upfront_before_touching_disk_or_db() {
+        let (root, mut vault) = setup_vault("triage-validate");
+        let inbox = inbox_dir(&vault.root);
+        let ok_file = inbox.join("valid.jpg");
+        fs::write(&ok_file, b"valid-bytes").unwrap();
+
+        // Missing activity rejected before touching inbox.
+        let err = triage_inbox_to_activity(&mut vault, &["valid.jpg".to_string()], 9999)
+            .err()
+            .unwrap();
+        assert!(err.contains("activity"));
+        assert!(ok_file.is_file());
+
+        // Invalid second path rejects the entire batch before moving the valid first file.
+        let err = triage_inbox_to_unassigned(
+            &mut vault,
+            &["valid.jpg".to_string(), "../escape.jpg".to_string()],
+        )
+        .err()
+        .unwrap();
+        assert!(!err.is_empty());
+        assert!(ok_file.is_file());
+
+        let rows: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_detects_and_skips_blake3_duplicates_for_finder_dropped_files_and_same_batch() {
+        let (root, mut vault) = setup_vault("triage-dups");
+        vault
+            .conn
+            .execute("INSERT INTO semesters (name) VALUES ('Spring 2026')", [])
+            .unwrap();
+        let sem = vault.conn.last_insert_rowid();
+        let act =
+            db::create_activity(&vault.conn, "Art", None, None, "2026-09-01", sem, None).unwrap();
+
+        // Pre-populate Vault with one managed photo.
+        let ext = root.join("ext");
+        fs::create_dir_all(&ext).unwrap();
+        let existing_src = ext.join("already.jpg");
+        fs::write(&existing_src, b"already-in-vault-bytes").unwrap();
+        let prepared = intake::prepare_intake(&[existing_src]).unwrap();
+        intake::commit_activity_import(&mut vault, act, prepared).unwrap();
+
+        // Simulate Finder drops directly into <vault>/inbox/:
+        // 1. Exact duplicate of existing Vault photo
+        // 2. Brand new photo
+        // 3. Second copy of the brand new photo in the same batch
+        let inbox = inbox_dir(&vault.root);
+        let dup_vault = inbox.join("finder-dup.jpg");
+        let fresh_1 = inbox.join("fresh-1.jpg");
+        let fresh_dup = inbox.join("fresh-copy.jpg");
+        fs::write(&dup_vault, b"already-in-vault-bytes").unwrap();
+        fs::write(&fresh_1, b"brand-new-bytes").unwrap();
+        fs::write(&fresh_dup, b"brand-new-bytes").unwrap();
+
+        let outcome = triage_inbox_to_activity(
+            &mut vault,
+            &[
+                "finder-dup.jpg".to_string(),
+                "fresh-1.jpg".to_string(),
+                "fresh-copy.jpg".to_string(),
+            ],
+            act,
+        )
+        .unwrap();
+
+        assert_eq!(outcome.moved, 1);
+        assert_eq!(outcome.duplicates_skipped, 2);
+        assert_eq!(outcome.photo_ids.len(), 1);
+
+        // Fresh photo moved; duplicates remain untouched in inbox/ (never silently deleted).
+        assert!(!fresh_1.exists());
+        assert!(dup_vault.is_file());
+        assert!(fresh_dup.is_file());
+
+        let total_photos: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(total_photos, 2);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn triage_inbox_rolls_back_all_moved_files_and_db_rows_on_mid_batch_failure() {
+        let (root, mut vault) = setup_vault("triage-rollback");
+        let inbox = inbox_dir(&vault.root);
+        let sub = inbox.join("Event");
+        fs::create_dir_all(&sub).unwrap();
+        let p1 = sub.join("first.jpg");
+        let p2 = sub.join("second.jpg");
+        fs::write(&p1, b"first-bytes").unwrap();
+        fs::write(&p2, b"second-bytes").unwrap();
+
+        let mut call_count = 0usize;
+        let err = triage_inbox_with_mover(
+            &mut vault,
+            &["Event/first.jpg".to_string(), "Event/second.jpg".to_string()],
+            None,
+            |src, dst, hash| {
+                call_count += 1;
+                if call_count == 2 {
+                    return Err("Simulated cross-device move failure".to_string());
+                }
+                move_file_with_fallback(src, dst, hash)
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("Simulated cross-device move failure"));
+
+        // Both files are back in their original Inbox locations with intact contents.
+        assert!(p1.is_file());
+        assert!(p2.is_file());
+        assert_eq!(fs::read(&p1).unwrap(), b"first-bytes");
+        assert_eq!(fs::read(&p2).unwrap(), b"second-bytes");
+
+        // SQLite has zero rows and assets/photos has no leftover folders.
+        let count: i64 = vault
+            .conn
+            .query_row("SELECT COUNT(*) FROM photos", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        let photos_dir = vault.root.join(ASSETS_DIR_NAME).join("photos");
+        let leftover = if photos_dir.is_dir() {
+            fs::read_dir(&photos_dir).unwrap().count()
+        } else {
+            0
+        };
+        assert_eq!(leftover, 0);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn move_file_copy_verify_remove_copies_verifies_and_removes_source() {
+        let root = scratch_dir("copy-fallback");
+        let src = root.join("src.jpg");
+        let dst = root.join("dest").join("dst.jpg");
+        fs::write(&src, b"cross-volume-bytes").unwrap();
+        let hash = hash_file_blake3(&src).unwrap();
+
+        move_file_copy_verify_remove(&src, &dst, &hash).unwrap();
+
+        assert!(!src.exists());
+        assert!(dst.is_file());
+        assert_eq!(fs::read(&dst).unwrap(), b"cross-volume-bytes");
 
         fs::remove_dir_all(&root).unwrap();
     }

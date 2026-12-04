@@ -242,6 +242,8 @@ pub fn run() {
             commands::vault::open_existing_vault,
             commands::inbox::list_inbox,
             commands::inbox::import_to_inbox,
+            commands::inbox::triage_inbox_to_activity,
+            commands::inbox::triage_inbox_to_unassigned,
             commands::inbox::trash_inbox_items,
             commands::inbox::take_pending_dock_drops,
         ])
