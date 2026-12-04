@@ -1,3 +1,8 @@
+[build]
+# Share intermediate build artifacts across git worktrees of this repo without
+# moving target-dir (which install.sh and Tauri bundle paths expect).
+build-dir = "{cargo-cache-home}/build/checklist"
+
 [env]
 # The bundled ONNX Runtime is built against a newer macOS SDK and references
 # platform-version helpers introduced in 13.4. Rust's arm64 default of 11.0
