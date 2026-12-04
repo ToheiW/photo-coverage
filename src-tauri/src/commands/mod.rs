@@ -1,6 +1,7 @@
 pub(crate) mod activities;
 pub(crate) mod backups;
 pub(crate) mod faces;
+pub(crate) mod inbox;
 pub(crate) mod photos;
 pub(crate) mod reports;
 pub(crate) mod semesters;

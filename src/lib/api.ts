@@ -233,6 +233,15 @@ export interface ImportPhotosOutcome extends ImportSummary {
   photos: Photo[];
 }
 
+export interface InboxItem {
+  relativePath: string;
+  path: string;
+  fileName: string;
+  subfolder: string | null;
+  modifiedMs: number;
+  sizeBytes: number;
+}
+
 export interface BackupInfo {
   fileName: string;
   sizeBytes: number;
@@ -394,6 +403,13 @@ export const api = {
   setupVault: (path: string) => invoke<VaultStatus>("setup_vault", { path }),
   openExistingVault: (path: string) =>
     invoke<VaultStatus>("open_existing_vault", { path }),
+
+  listInbox: () => invoke<InboxItem[]>("list_inbox"),
+  importToInbox: (paths: string[]) =>
+    invoke<ImportSummary>("import_to_inbox", { paths }),
+  trashInboxItems: (relativePaths: string[]) =>
+    invoke<number>("trash_inbox_items", { relativePaths }),
+  takePendingDockDrops: () => invoke<string[]>("take_pending_dock_drops"),
 };
 
 /// Photos are served by the app itself so HEIC can be converted on the way to

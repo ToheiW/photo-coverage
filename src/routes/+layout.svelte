@@ -2,11 +2,15 @@
   import "../app.css";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { onMount, type Snippet } from "svelte";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+  import { onDestroy, onMount, type Snippet } from "svelte";
   import SemesterMenu from "$lib/components/SemesterMenu.svelte";
   import KeyboardShortcutsModal from "$lib/components/KeyboardShortcutsModal.svelte";
+  import Toast from "$lib/components/Toast.svelte";
   import VaultGate from "$lib/components/VaultGate.svelte";
   import { api, errorMessage, type VaultStatus } from "$lib/api";
+  import { onFileDrop } from "$lib/dragDrop";
+  import { inbox } from "$lib/inbox.svelte";
   import { semesters } from "$lib/semesters.svelte";
   import { isTypingTarget } from "$lib/utils";
 
@@ -16,13 +20,84 @@
   let shortcutsOpen = $state(false);
   let vaultStatus = $state<VaultStatus | null>(null);
   let vaultError = $state("");
+  let draggingToInbox = $state(false);
 
   const destinations: Record<string, string> = {
     "1": "/activities",
-    "2": "/students",
-    "3": "/reports",
-    "4": "/backups",
+    "2": "/inbox",
+    "3": "/students",
+    "4": "/reports",
+    "5": "/backups",
   };
+
+  let readyCleanups: Array<() => void> = [];
+  let destroyed = false;
+
+  function teardownReadyBindings() {
+    for (const fn of readyCleanups) {
+      fn();
+    }
+    readyCleanups = [];
+    draggingToInbox = false;
+  }
+
+  function startReadyBindings() {
+    teardownReadyBindings();
+    void semesters.load();
+    void inbox.load();
+
+    const stopDrop = onFileDrop((type, paths) => {
+      if (document.querySelector('[role="dialog"]')) {
+        draggingToInbox = false;
+        return;
+      }
+      if (type === "enter" || type === "over") {
+        draggingToInbox = true;
+      } else if (type === "leave") {
+        draggingToInbox = false;
+      } else {
+        draggingToInbox = false;
+        if (paths.length > 0) void inbox.importPaths(paths);
+      }
+    });
+    readyCleanups.push(stopDrop);
+
+    let disposed = false;
+    const unlisteners: UnlistenFn[] = [];
+    readyCleanups.push(() => {
+      disposed = true;
+      for (const unlisten of unlisteners) unlisten();
+    });
+
+    void listen("inbox-changed", () => {
+      void inbox.load();
+    })
+      .then((unlisten) => {
+        if (disposed || destroyed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
+    void listen<string[]>("dock-drop", (event) => {
+      if (Array.isArray(event.payload) && event.payload.length > 0) {
+        void inbox.importPaths(event.payload);
+      }
+    })
+      .then((unlisten) => {
+        if (disposed || destroyed) unlisten();
+        else unlisteners.push(unlisten);
+      })
+      .catch(() => {});
+
+    void api
+      .takePendingDockDrops()
+      .then((pending) => {
+        if (!disposed && !destroyed && pending.length > 0) {
+          void inbox.importPaths(pending);
+        }
+      })
+      .catch(() => {});
+  }
 
   async function loadVault() {
     vaultError = "";
@@ -30,7 +105,7 @@
       const status = await api.getVaultStatus();
       vaultStatus = status;
       if (status.state === "ready") {
-        void semesters.load();
+        startReadyBindings();
       }
     } catch (cause) {
       vaultError = errorMessage(cause);
@@ -40,12 +115,17 @@
   function handleVaultReady(next: VaultStatus) {
     vaultStatus = next;
     if (next.state === "ready") {
-      void semesters.load();
+      startReadyBindings();
     }
   }
 
   onMount(() => {
     void loadVault();
+  });
+
+  onDestroy(() => {
+    destroyed = true;
+    teardownReadyBindings();
   });
 
   function onkeydown(event: KeyboardEvent) {
@@ -97,6 +177,14 @@
         <a href="/activities" class:active={path.startsWith("/activities")}>
           Activities
         </a>
+        <a href="/inbox" class="inbox-link" class:active={path.startsWith("/inbox")}>
+          <span>Inbox</span>
+          {#if inbox.count > 0}
+            <span class="inbox-badge" aria-label={`${inbox.count} untriaged`}>
+              {inbox.count}
+            </span>
+          {/if}
+        </a>
         <a href="/students" class:active={path.startsWith("/students")}>
           Students
         </a>
@@ -125,6 +213,28 @@
   <main class="container">
     {@render children()}
   </main>
+
+  {#if draggingToInbox}
+    <div class="inbox-drop-overlay" aria-live="polite">
+      <div class="inbox-drop-card">
+        <strong>Drop photos or folders to add to Inbox</strong>
+        <span>Originals stay untouched on disk.</span>
+      </div>
+    </div>
+  {/if}
+
+  {#if inbox.importToast}
+    <Toast
+      message={inbox.importToast.message}
+      actionLabel={inbox.importToast.verifiedOriginals.length > 0
+        ? "Move originals to Trash"
+        : undefined}
+      onaction={inbox.importToast.verifiedOriginals.length > 0
+        ? () => void inbox.trashOriginals()
+        : undefined}
+      ondismiss={() => inbox.dismissToast()}
+    />
+  {/if}
 
   {#if shortcutsOpen}
     <KeyboardShortcutsModal onclose={() => (shortcutsOpen = false)} />
@@ -179,6 +289,27 @@
     color: var(--muted);
   }
 
+  nav a.inbox-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .inbox-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.25rem;
+    height: 1.25rem;
+    padding: 0 0.35rem;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1;
+  }
+
   nav a:hover {
     color: var(--ink);
     background: rgba(34, 38, 31, 0.05);
@@ -219,6 +350,36 @@
     color: var(--ink);
     border-color: #cfc9ba;
     background: var(--surface-2);
+  }
+
+  .inbox-drop-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    pointer-events: none;
+    background: rgba(34, 38, 31, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+
+  .inbox-drop-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 1.4rem 2rem;
+    border-radius: 16px;
+    border: 2px dashed var(--accent);
+    background: rgba(244, 241, 234, 0.96);
+    color: var(--ink);
+    box-shadow: 0 16px 40px rgba(28, 31, 26, 0.18);
+  }
+
+  .inbox-drop-card span {
+    font-size: 0.85rem;
+    color: var(--muted);
   }
 
   .vault-loading,

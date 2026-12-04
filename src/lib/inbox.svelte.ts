@@ -1,0 +1,89 @@
+import { api, errorMessage, type InboxItem } from "./api";
+import { formatImportToast } from "./importToast";
+
+export interface InboxImportToast {
+  message: string;
+  verifiedOriginals: string[];
+}
+
+class InboxStore {
+  items = $state<InboxItem[]>([]);
+  loading = $state(false);
+  importing = $state(false);
+  error = $state("");
+  importToast = $state<InboxImportToast | null>(null);
+
+  count = $derived(this.items.length);
+
+  async load(): Promise<void> {
+    this.loading = this.items.length === 0;
+    this.error = "";
+    try {
+      this.items = await api.listInbox();
+    } catch (cause) {
+      this.error = errorMessage(cause);
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  async importPaths(paths: string[]): Promise<void> {
+    if (paths.length === 0) return;
+    this.importing = true;
+    this.error = "";
+    try {
+      const summary = await api.importToInbox(paths);
+      this.items = await api.listInbox();
+      this.importToast = {
+        message: formatImportToast(summary),
+        verifiedOriginals: summary.verifiedOriginals,
+      };
+    } catch (cause) {
+      this.error = errorMessage(cause);
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  async trashOriginals(): Promise<void> {
+    const originals = this.importToast?.verifiedOriginals ?? [];
+    if (originals.length === 0) return;
+    this.error = "";
+    try {
+      const count = await api.trashImportOriginals(originals);
+      this.importToast = {
+        message: `Moved ${count} ${count === 1 ? "original" : "originals"} to Trash`,
+        verifiedOriginals: [],
+      };
+    } catch (cause) {
+      this.error = errorMessage(cause);
+    }
+  }
+
+  async trashItems(relativePaths: string[]): Promise<boolean> {
+    if (relativePaths.length === 0) return false;
+    this.error = "";
+    try {
+      await api.trashInboxItems(relativePaths);
+      this.items = await api.listInbox();
+      return true;
+    } catch (cause) {
+      this.error = errorMessage(cause);
+      return false;
+    }
+  }
+
+  dismissToast() {
+    this.importToast = null;
+  }
+
+  reset() {
+    this.items = [];
+    this.loading = false;
+    this.importing = false;
+    this.error = "";
+    this.importToast = null;
+  }
+}
+
+export const inbox = new InboxStore();

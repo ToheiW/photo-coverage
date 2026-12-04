@@ -7,7 +7,7 @@
     {
       title: "Navigation",
       items: [
-        { keys: ["⌘1", "⌘4"], separator: "–", label: "Switch between Activities, Students, Reports, and Backups" },
+        { keys: ["⌘1", "⌘5"], separator: "–", label: "Switch between Activities, Inbox, Students, Reports, and Backups" },
         { keys: ["?"], label: "Open Keyboard shortcuts" },
       ],
     },

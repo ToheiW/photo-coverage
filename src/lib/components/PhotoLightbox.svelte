@@ -23,12 +23,14 @@
     onclose,
     isSelected,
     ontoggleSelect,
+    ontrash,
   }: {
     items: LightboxItem[];
     initialIndex?: number;
     onclose: () => void;
     isSelected?: (item: LightboxItem) => boolean;
     ontoggleSelect?: (item: LightboxItem) => void;
+    ontrash?: (item: LightboxItem) => void;
   } = $props();
 
   let index = $state(
@@ -209,6 +211,15 @@
           >
             {copied ? "Copied" : "Copy"}
           </button>
+          {#if ontrash}
+            <button
+              type="button"
+              class="bar-btn danger-btn"
+              onclick={() => ontrash(current)}
+            >
+              Move to Trash
+            </button>
+          {/if}
         {/if}
         <button
           type="button"
@@ -406,6 +417,16 @@
   .bar-btn.select-btn.selected:hover:not(:disabled) {
     background: var(--accent-dark);
     border-color: var(--accent-dark);
+  }
+
+  .bar-btn.danger-btn {
+    border-color: rgba(214, 96, 72, 0.55);
+    color: #ffd4ca;
+  }
+
+  .bar-btn.danger-btn:hover:not(:disabled) {
+    background: rgba(171, 67, 43, 0.35);
+    border-color: rgba(214, 96, 72, 0.8);
   }
 
   .lightbox-error {
