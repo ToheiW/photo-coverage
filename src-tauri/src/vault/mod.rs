@@ -1,4 +1,5 @@
 pub mod intake;
+pub mod media;
 
 use crate::{backup, db};
 use rusqlite::Connection;

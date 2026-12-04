@@ -39,18 +39,8 @@ pub fn create_student(
     picture_path: Option<String>,
 ) -> CmdResult<Student> {
     let name = clean(&name).ok_or("A student needs a name.")?;
-    let conn = lock(&state)?;
-    conn.execute(
-        "INSERT INTO students (name, picture_path) VALUES (?1, ?2)",
-        params![name, picture_path],
-    )
-    .map_err(sql_err)?;
-    Ok(Student {
-        id: conn.last_insert_rowid(),
-        name,
-        picture_path,
-        active: true,
-    })
+    let mut conn = lock(&state)?;
+    crate::vault::media::create_student(conn.vault_mut(), &name, picture_path.as_deref())
 }
 
 #[tauri::command]
@@ -62,17 +52,8 @@ pub fn update_student(
     active: bool,
 ) -> CmdResult<()> {
     let name = clean(&name).ok_or("A student needs a name.")?;
-    let conn = lock(&state)?;
-    let changed = conn
-        .execute(
-            "UPDATE students SET name = ?2, picture_path = ?3, active = ?4 WHERE id = ?1",
-            params![id, name, picture_path, active],
-        )
-        .map_err(sql_err)?;
-    if changed == 0 {
-        return Err("That student no longer exists.".to_string());
-    }
-    Ok(())
+    let mut conn = lock(&state)?;
+    crate::vault::media::update_student(conn.vault_mut(), id, &name, picture_path.as_deref(), active)
 }
 
 #[tauri::command]

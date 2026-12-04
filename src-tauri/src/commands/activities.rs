@@ -3,7 +3,6 @@ use crate::db;
 use crate::export;
 use crate::faces;
 use crate::models::{ActivityDetail, ActivitySummary, RosterEntry};
-use crate::reports;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 use tauri::State;
@@ -158,7 +157,7 @@ pub fn create_activity(
     let name = clean(&name).ok_or("An activity needs a name.")?;
     let date = clean(&date).ok_or("An activity needs a date.")?;
     let description = description.as_deref().and_then(clean);
-    let conn = lock(&state)?;
+    let mut conn = lock(&state)?;
     let semester_exists: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM semesters WHERE id = ?1)",
@@ -181,8 +180,8 @@ pub fn create_activity(
             return Err("That category no longer exists.".to_string());
         }
     }
-    db::create_activity(
-        &conn,
+    crate::vault::media::create_activity(
+        conn.vault_mut(),
         &name,
         description.as_deref(),
         picture_path.as_deref(),
@@ -190,7 +189,6 @@ pub fn create_activity(
         semester_id,
         category_id,
     )
-    .map_err(sql_err)
 }
 
 #[tauri::command]
@@ -207,9 +205,9 @@ pub fn update_activity(
     let name = clean(&name).ok_or("An activity needs a name.")?;
     let date = clean(&date).ok_or("An activity needs a date.")?;
     let description = description.as_deref().and_then(clean);
-    let conn = lock(&state)?;
-    db::update_activity(
-        &conn,
+    let mut conn = lock(&state)?;
+    crate::vault::media::update_activity(
+        conn.vault_mut(),
         id,
         &name,
         description.as_deref(),
@@ -222,20 +220,8 @@ pub fn update_activity(
 
 #[tauri::command]
 pub fn delete_activity(state: State<'_, Db>, id: i64) -> CmdResult<()> {
-    let conn = lock(&state)?;
-    let photo_ids: Vec<i64> = {
-        let mut stmt = conn
-            .prepare("SELECT id FROM photos WHERE activity_id = ?1")
-            .map_err(sql_err)?;
-        let rows = stmt
-            .query_map(params![id], |row| row.get(0))
-            .map_err(sql_err)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sql_err)?
-    };
-    reports::forget_photos(&conn, &photo_ids)?;
-    conn.execute("DELETE FROM activities WHERE id = ?1", params![id])
-        .map_err(sql_err)?;
-    Ok(())
+    let mut conn = lock(&state)?;
+    crate::vault::media::delete_activity(conn.vault_mut(), id)
 }
 
 #[tauri::command]

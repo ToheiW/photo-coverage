@@ -371,7 +371,7 @@ pub fn set_consent(
         db::reset_all_analysis(conn).map_err(|error| error.to_string())?;
     }
     if !enabled && current {
-        db::forget_face_data(conn, student_id).map_err(|error| error.to_string())?;
+        return forget_data(conn, student_id, vault_root);
     }
     reference_gallery(conn, student_id, vault_root)
 }
@@ -405,17 +405,152 @@ pub fn enrol(app: &AppHandle, student_id: i64, path: &str) -> Result<ReferenceGa
     let w = (face.w / photo.width as f32).clamp(0.0, 1.0 - x);
     let h = (face.h / photo.height as f32).clamp(0.0, 1.0 - y);
 
-    store(
+    store_enrolment_face(
         &conn,
+        &paths.vault_root,
         student_id,
         (x, y, w, h),
         face.score,
         &face.embedding,
-        path,
+        &resolved,
     )?;
     reference_gallery(&conn, student_id, Some(&paths.vault_root))
 }
 
+pub fn remove_reference(
+    conn: &Connection,
+    student_id: i64,
+    face_id: i64,
+    vault_root: Option<&Path>,
+) -> Result<ReferenceGallery, String> {
+    let enrolment_source: Option<String> = conn
+        .query_row(
+            "SELECT source_path FROM faces WHERE id = ?1 AND student_id = ?2",
+            params![face_id, student_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten();
+
+    db::remove_face_reference(conn, student_id, face_id).map_err(|error| error.to_string())?;
+
+    if let (Some(root), Some(stored)) = (vault_root, enrolment_source) {
+        crate::vault::media::remove_managed_media(root, &stored);
+    }
+
+    reference_gallery(conn, student_id, vault_root)
+}
+
+pub fn forget_data(
+    conn: &Connection,
+    student_id: i64,
+    vault_root: Option<&Path>,
+) -> Result<ReferenceGallery, String> {
+    let enrolment_sources: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT source_path FROM faces WHERE student_id = ?1 AND source_path IS NOT NULL")
+            .map_err(|error| error.to_string())?;
+        let rows = stmt
+            .query_map(params![student_id], |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|error| error.to_string())?
+    };
+
+    db::forget_face_data(conn, student_id).map_err(|error| error.to_string())?;
+
+    if let Some(root) = vault_root {
+        for stored in enrolment_sources {
+            crate::vault::media::remove_managed_media(root, &stored);
+        }
+    }
+
+    reference_gallery(conn, student_id, vault_root)
+}
+
+pub fn store_enrolment_face(
+    conn: &Connection,
+    vault_root: &Path,
+    student_id: i64,
+    box_: (f32, f32, f32, f32),
+    score: f32,
+    embedding: &[f32],
+    source: &Path,
+) -> Result<Option<i64>, String> {
+    let (x, y, w, h) = box_;
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    tx.execute(
+        "INSERT INTO faces (photo_id, student_id, box_x, box_y, box_w, box_h, score,
+         embedding, source_path, model)
+         VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+        params![
+            student_id,
+            x,
+            y,
+            w,
+            h,
+            score,
+            db::embedding_bytes(embedding),
+            MODEL_ID
+        ],
+    )
+    .map_err(|error| error.to_string())?;
+    let face_id = tx.last_insert_rowid();
+
+    let rel_path = crate::vault::media::copy_managed_media(
+        vault_root,
+        crate::vault::media::MediaKind::Enrolment,
+        face_id,
+        source,
+    )?;
+
+    let db_result = (|| -> Result<(), String> {
+        tx.execute(
+            "UPDATE faces SET source_path = ?1 WHERE id = ?2",
+            params![&rel_path, face_id],
+        )
+        .map_err(|error| error.to_string())?;
+        db::add_face_reference(&tx, student_id, face_id).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+
+    if let Err(error) = db_result {
+        crate::vault::media::remove_managed_media(vault_root, &rel_path);
+        return Err(error);
+    }
+
+    if let Err(error) = tx.commit() {
+        crate::vault::media::remove_managed_media(vault_root, &rel_path);
+        return Err(error.to_string());
+    }
+
+    let added: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM face_references
+             WHERE student_id = ?1 AND face_id = ?2)",
+            params![student_id, face_id],
+            |row| Ok(row.get::<_, i64>(0)? != 0),
+        )
+        .map_err(|error| error.to_string())?;
+
+    if added {
+        db::reset_all_analysis(conn).map_err(|error| error.to_string())?;
+        Ok(Some(face_id))
+    } else {
+        conn.execute(
+            "DELETE FROM faces WHERE id = ?1 AND photo_id IS NULL",
+            params![face_id],
+        )
+        .map_err(|error| error.to_string())?;
+        crate::vault::media::remove_managed_media(vault_root, &rel_path);
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
 fn store(
     conn: &Connection,
     student_id: i64,
@@ -1557,5 +1692,232 @@ mod tests {
             Some("/Users/teacher/My Vault/assets/enrolments/1/ada.jpg")
         );
         assert_eq!(gallery.references[0].file_name.as_deref(), Some("ada.jpg"));
+    }
+
+    #[test]
+    fn managed_enrolment_face_copies_verifies_and_permanently_deletes_on_remove_and_forget() {
+        use crate::vault::init_new_vault;
+        use crate::vault::tests::FakeTrashAdapter;
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "checklist-enrol-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let app_data = root.join("app-data");
+        let vault_dir = root.join("Vault");
+        let vault = init_new_vault(&app_data, &vault_dir).unwrap();
+        let fake_trash = FakeTrashAdapter::new();
+
+        let (activity, photo, ada, grace) = setup(&vault.conn);
+        db::set_photo_count(&vault.conn, activity, ada, 3).unwrap();
+
+        // Create external enrolment source files.
+        let ext = root.join("Desktop");
+        fs::create_dir_all(&ext).unwrap();
+        let ada_ref1 = ext.join("ada-1.jpg");
+        let ada_ref2 = ext.join("ada-2.jpg");
+        let ada_dup = ext.join("ada-dup.jpg");
+        let grace_ref = ext.join("grace-1.jpg");
+        fs::write(&ada_ref1, b"ada-enrolment-one").unwrap();
+        fs::write(&ada_ref2, b"ada-enrolment-two").unwrap();
+        fs::write(&ada_dup, b"ada-enrolment-dup").unwrap();
+        fs::write(&grace_ref, b"grace-enrolment-one").unwrap();
+
+        // 1. Enrol Ada ref 1 -> copied into Vault, vault-relative path stored, original untouched.
+        let face1 = store_enrolment_face(
+            &vault.conn,
+            &vault.root,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.95,
+            &[1.0, 0.0],
+            &ada_ref1,
+        )
+        .unwrap()
+        .expect("new enrolment face should be inserted");
+        let stored1: String = vault
+            .conn
+            .query_row(
+                "SELECT source_path FROM faces WHERE id = ?1",
+                params![face1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored1, format!("assets/enrolments/{face1}/ada-1.jpg"));
+        let abs1 = vault.resolve(&stored1);
+        assert_eq!(fs::read(&abs1).unwrap(), b"ada-enrolment-one");
+        assert!(ada_ref1.is_file(), "external original must stay untouched");
+
+        // 2. Near-duplicate enrolment face is rejected and its temporary Vault copy is cleaned up.
+        let dup_res = store_enrolment_face(
+            &vault.conn,
+            &vault.root,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.95,
+            &[1.0, 0.0],
+            &ada_dup,
+        )
+        .unwrap();
+        assert_eq!(dup_res, None);
+        let enrolments_dir = vault.root.join("assets/enrolments");
+        assert_eq!(
+            fs::read_dir(&enrolments_dir).unwrap().count(),
+            1,
+            "rejected near-duplicate enrolment must not leak a file in assets/enrolments"
+        );
+
+        // 3. Enrol Ada ref 2 (orthogonal embedding) and Grace ref 1.
+        let face2 = store_enrolment_face(
+            &vault.conn,
+            &vault.root,
+            ada,
+            (0.1, 0.1, 0.2, 0.2),
+            0.95,
+            &[0.0, 1.0],
+            &ada_ref2,
+        )
+        .unwrap()
+        .expect("second distinct enrolment face should be inserted");
+        let abs2 = vault.resolve(&format!("assets/enrolments/{face2}/ada-2.jpg"));
+        assert!(abs2.is_file());
+
+        let grace_face = store_enrolment_face(
+            &vault.conn,
+            &vault.root,
+            grace,
+            (0.1, 0.1, 0.2, 0.2),
+            0.95,
+            &[0.6, 0.8],
+            &grace_ref,
+        )
+        .unwrap()
+        .expect("grace enrolment face should be inserted");
+        let abs_grace = vault.resolve(&format!("assets/enrolments/{grace_face}/grace-1.jpg"));
+        assert!(abs_grace.is_file());
+
+        // Add a face tag on an activity photo for Ada to confirm ADR 0004 preservation.
+        let qf = query_face(&vault.conn, photo, &[1.0, 0.0]);
+        vault
+            .conn
+            .execute(
+                "UPDATE faces SET matched_student_id = ?2 WHERE id = ?1",
+                params![qf, ada],
+            )
+            .unwrap();
+        vault
+            .conn
+            .execute(
+                "INSERT INTO photo_tags (photo_id, student_id, face_id, source)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![photo, ada, qf, FACE_CHIP],
+            )
+            .unwrap();
+
+        // 4. Removing individual Enrolment face permanently deletes its Vault file (no Trash).
+        let after_remove =
+            remove_reference(&vault.conn, ada, face1, Some(&vault.root)).unwrap();
+        assert_eq!(after_remove.reference_count, 1);
+        assert!(!abs1.exists(), "removed enrolment face must be permanently deleted");
+        assert!(abs2.is_file(), "other enrolment face must remain");
+        assert!(ada_ref1.is_file(), "external original must remain untouched");
+        assert!(
+            fake_trash.paths().is_empty(),
+            "FakeTrashAdapter must NOT be invoked for biometric deletion"
+        );
+
+        // 5. Forget face data permanently deletes remaining managed Enrolment face files,
+        //    preserves routine tags (demoted to was_face) and manual Coverage, and leaves Grace untouched.
+        let after_forget = forget_data(&vault.conn, ada, Some(&vault.root)).unwrap();
+        assert!(!after_forget.consent);
+        assert_eq!(after_forget.reference_count, 0);
+        assert!(!abs2.exists(), "forget_face_data must permanently delete managed enrolment files");
+        assert!(abs_grace.is_file(), "other students' enrolment files must remain intact");
+        assert!(ada_ref2.is_file(), "external original must remain untouched");
+        assert!(
+            fake_trash.paths().is_empty(),
+            "FakeTrashAdapter must NOT be invoked for Forget face data"
+        );
+
+        let (tag_face_id, tag_source): (Option<i64>, String) = vault
+            .conn
+            .query_row(
+                "SELECT face_id, source FROM photo_tags WHERE photo_id = ?1 AND student_id = ?2",
+                params![photo, ada],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tag_face_id, None);
+        assert_eq!(tag_source, WAS_FACE);
+
+        let coverage_count: i64 = vault
+            .conn
+            .query_row(
+                "SELECT photo_count FROM roster WHERE activity_id = ?1 AND student_id = ?2",
+                params![activity, ada],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(coverage_count, 3);
+
+        // 6. Disabling face consent also permanently deletes managed Enrolment face files.
+        let after_disable = set_consent(&vault.conn, grace, false, Some(&vault.root)).unwrap();
+        assert!(!after_disable.consent);
+        assert!(!abs_grace.exists(), "disabling consent must permanently delete managed enrolment files");
+        assert!(fake_trash.paths().is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn removing_activity_photo_reference_does_not_delete_the_activity_photo_file() {
+        use crate::vault::init_new_vault;
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "checklist-photo-ref-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let app_data = root.join("app-data");
+        let vault_dir = root.join("Vault");
+        let vault = init_new_vault(&app_data, &vault_dir).unwrap();
+        let (_activity, photo, ada, _grace) = setup(&vault.conn);
+
+        let photo_rel = format!("assets/photos/{photo}/class.jpg");
+        let photo_abs = vault.resolve(&photo_rel);
+        fs::create_dir_all(photo_abs.parent().unwrap()).unwrap();
+        fs::write(&photo_abs, b"activity-photo-bytes").unwrap();
+        vault
+            .conn
+            .execute(
+                "UPDATE photos SET path = ?1 WHERE id = ?2",
+                params![&photo_rel, photo],
+            )
+            .unwrap();
+
+        let face = query_face(&vault.conn, photo, &[1.0, 0.0]);
+        db::add_face_reference(&vault.conn, ada, face).unwrap();
+
+        let gallery = remove_reference(&vault.conn, ada, face, Some(&vault.root)).unwrap();
+        assert_eq!(gallery.reference_count, 0);
+        assert!(
+            photo_abs.is_file(),
+            "removing a gallery reference from an activity photo must never delete the photo file"
+        );
+
+        fs::remove_dir_all(&root).unwrap();
     }
 }

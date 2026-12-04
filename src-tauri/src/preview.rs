@@ -50,7 +50,7 @@ fn requested_path(request: &Request<Vec<u8>>) -> Option<String> {
     percent_decode(raw)
 }
 
-fn load(path: &Path, cache: &Path) -> Result<(Vec<u8>, &'static str), String> {
+pub(crate) fn load(path: &Path, cache: &Path) -> Result<(Vec<u8>, &'static str), String> {
     let extension = extension_of(path);
     let (file, mime) = if extension == "heic" || extension == "heif" {
         (preview_jpeg(path, cache)?, "image/jpeg")

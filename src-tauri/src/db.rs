@@ -291,6 +291,7 @@ fn migrate_legacy_photo_tags(conn: &Connection) -> Result<()> {
 }
 
 /// Creates an activity and snapshots the roster from currently active students.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn create_activity(
     conn: &Connection,
     name: &str,
