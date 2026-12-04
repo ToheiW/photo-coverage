@@ -253,10 +253,46 @@ export interface BackupList {
   backups: BackupInfo[];
 }
 
+export type MigratedAssetKind =
+  | "photo"
+  | "student_picture"
+  | "activity_cover"
+  | "enrolment_face";
+
+export interface MissingMigrationFile {
+  kind: MigratedAssetKind;
+  fileName: string;
+  path: string;
+}
+
+export interface MigrationProgress {
+  completed: number;
+  total: number;
+  migrated: number;
+  missing: number;
+  currentFile: string | null;
+}
+
+export interface MigrationReport {
+  vaultPath: string;
+  safetyBackupPath: string | null;
+  photosMigrated: number;
+  studentPicturesMigrated: number;
+  activityCoversMigrated: number;
+  enrolmentFacesMigrated: number;
+  hashesBackfilled: number;
+  missingFiles: MissingMigrationFile[];
+}
+
 export type VaultStatus =
   | { state: "ready"; vaultPath: string }
   | { state: "needs_setup" }
   | { state: "needs_migration"; legacyDbPath: string }
+  | {
+      state: "needs_migration_resume";
+      vaultPath: string;
+      remainingCount: number;
+    }
   | { state: "missing_vault"; configuredPath: string };
 
 export const api = {
@@ -403,6 +439,10 @@ export const api = {
   setupVault: (path: string) => invoke<VaultStatus>("setup_vault", { path }),
   openExistingVault: (path: string) =>
     invoke<VaultStatus>("open_existing_vault", { path }),
+  runVaultMigration: (path: string) =>
+    invoke<MigrationReport>("run_vault_migration", { path }),
+  resumeVaultMigration: () =>
+    invoke<MigrationReport>("resume_vault_migration"),
 
   listInbox: () => invoke<InboxItem[]>("list_inbox"),
   importToInbox: (paths: string[]) =>
