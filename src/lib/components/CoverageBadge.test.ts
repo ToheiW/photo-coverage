@@ -31,6 +31,7 @@ describe("CoverageBadge", () => {
     expect(tooltip.textContent?.trim()).toBe("Missing: Ada, Ben");
 
     await fireEvent.pointerLeave(badge.parentElement!);
+    await vi.advanceTimersByTimeAsync(200);
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
@@ -112,5 +113,34 @@ describe("CoverageBadge", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("exposes missing students via keyboard focus by default and can opt out with tooltipFocusable=false", async () => {
+    const { rerender } = render(CoverageBadge, {
+      photographed: 1,
+      total: 3,
+      missingStudents: ["Ada", "Ben"],
+    });
+
+    const trigger = screen.getByText("2 missing").parentElement!;
+    expect(trigger.getAttribute("tabindex")).toBe("0");
+
+    await fireEvent.focusIn(trigger);
+    expect(screen.getByRole("tooltip").textContent?.trim()).toBe(
+      "Missing: Ada, Ben",
+    );
+
+    await fireEvent.focusOut(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await rerender({
+      photographed: 1,
+      total: 3,
+      missingStudents: ["Ada", "Ben"],
+      tooltipFocusable: false,
+    });
+    expect(
+      screen.getByText("2 missing").parentElement!.getAttribute("tabindex"),
+    ).toBeNull();
   });
 });

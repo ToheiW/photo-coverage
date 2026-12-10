@@ -1,0 +1,14 @@
+# 06: Inbox batch triage into activities (with inline activity creation) and Unassigned
+
+**What to build:** Make sorting through an **Inbox** batch fast and frictionless. Add multi-select (click, Shift-click range, Cmd-click toggle, Select all/Clear, and one-click **"Select group"** per subfolder) plus a sticky triage bar offering **Assign to activity…**, **Move to Unassigned**, and **Move to Trash**. Clicking **Assign to activity…** opens a reusable searchable activity picker defaulting to the top bar's selected **Semester** (with a toggle to show all semesters) and an inline **"+ New activity…"** option that creates an activity and immediately files the selected photos into it. Filing moves files atomically from `inbox/` into ID-scoped `assets/` (with cross-volume copy-verify fallback and rollback on failure), checks BLAKE3 duplicates for Finder-dropped files, and prunes emptied **Inbox** subfolders.
+
+**Blocked by:** 04 (Filesystem-backed Inbox intake, live watcher, Dock drops, and top-bar Inbox badge)
+
+**Status:** resolved
+
+- [x] **Inbox** thumbnails support click selection, Shift-click range selection, Cmd-click multi-toggle, **Select all** / **Clear**, and a per-subfolder **"Select group"** button, while still allowing full-size **PhotoLightbox** inspection and discard.
+- [x] Selecting one or more **Inbox** photos reveals a sticky triage bar with selection count, **Assign to activity…**, **Move to Unassigned**, and **Move to Trash** actions.
+- [x] A reusable searchable activity assignment picker defaults to activities in the top bar's currently selected **Semester**, offers a toggle to include all semesters, and provides an inline **"+ New activity…"** action that creates the activity (capturing the active **Roster** snapshot as usual) and immediately files the selected photos into it.
+- [x] Triaging **Inbox** photos to an activity or to **Unassigned** validates all relative paths and target activity upfront, relocates each file from `inbox/` into ID-scoped `assets/<id>/<filename>` (rename with copy-verify-remove fallback), inserts SQLite rows with BLAKE3 hashes in a single transaction, rolls back every moved file if anything fails, and prunes empty parent subfolders up to (never including) `inbox/`.
+- [x] Finder-dropped **Inbox** files whose BLAKE3 hash already exists in the **Vault** are detected during triage and skipped cleanly with a clear notice rather than inserting duplicate managed photos.
+- [x] Rust `cargo test` covers transactional triage to an activity and to **Unassigned**, cross-failure rollback leaving `inbox/` and DB consistent, duplicate detection on Finder-dropped files, and empty-subfolder pruning; Vitest tests cover multi-select interactions (click, Shift, Cmd, Select group, Select all), searchable activity picker + semester toggle + inline activity creation, and sticky triage bar actions; `cargo test`, `npm run check`, and `npm test` pass.

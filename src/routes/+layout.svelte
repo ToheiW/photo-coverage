@@ -4,9 +4,11 @@
   import { page } from "$app/state";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { onDestroy, onMount, type Snippet } from "svelte";
+  import DropOverlay from "$lib/components/DropOverlay.svelte";
   import SemesterMenu from "$lib/components/SemesterMenu.svelte";
   import KeyboardShortcutsModal from "$lib/components/KeyboardShortcutsModal.svelte";
   import Toast from "$lib/components/Toast.svelte";
+  import Tooltip from "$lib/components/Tooltip.svelte";
   import VaultGate from "$lib/components/VaultGate.svelte";
   import { api, errorMessage, type VaultStatus } from "$lib/api";
   import { onFileDrop } from "$lib/dragDrop";
@@ -107,11 +109,13 @@
     vaultError = "";
     try {
       const status = await api.getVaultStatus();
+      if (destroyed) return;
       vaultStatus = status;
       if (status.state === "ready") {
         startReadyBindings();
       }
     } catch (cause) {
+      if (destroyed) return;
       vaultError = errorMessage(cause);
     }
   }
@@ -149,7 +153,8 @@
       return;
     }
 
-    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+      return;
     const destination = destinations[event.key];
     if (!destination) return;
     event.preventDefault();
@@ -160,63 +165,140 @@
 <svelte:window {onkeydown} />
 
 {#if vaultError}
-  <div class="vault-error-shell">
-    <p class="banner-error">{vaultError}</p>
+  <main class="vault-error-shell" id="main-content">
+    <p class="banner-error" role="alert">{vaultError}</p>
     <button class="btn" type="button" onclick={() => void loadVault()}>
       Retry
     </button>
-  </div>
+  </main>
 {:else if vaultStatus === null}
-  <div class="vault-loading muted">Opening Vault…</div>
+  <main class="vault-loading muted" id="main-content" role="status">
+    Opening Vault…
+  </main>
 {:else if vaultStatus.state !== "ready"}
-  <VaultGate status={vaultStatus} onready={handleVaultReady} />
+  <VaultGate
+    status={vaultStatus}
+    onready={handleVaultReady}
+    onretry={loadVault}
+  />
 {:else}
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
   <header class="topbar">
     <div class="inner">
-      <a class="brand" href="/">
-        <span class="mark" aria-hidden="true">◉</span>
+      <a class="brand" href="/activities">
+        <svg
+          class="brand-icon"
+          width="18"
+          height="18"
+          viewBox="0 0 1024 1024"
+          aria-hidden="true"
+        >
+          <rect
+            x="56"
+            y="56"
+            width="912"
+            height="912"
+            rx="204"
+            fill="#2f6f5e"
+          />
+          <circle
+            cx="512"
+            cy="512"
+            r="300"
+            fill="none"
+            stroke="#f2ead9"
+            stroke-width="32"
+          />
+          <path
+            d="M382 524 L474 618 L656 414"
+            fill="none"
+            stroke="#f2ead9"
+            stroke-width="84"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
         Photo Coverage
       </a>
-      <nav>
-        <a href="/activities" class:active={path.startsWith("/activities")}>
+      <nav aria-label="Primary">
+        <a
+          href="/activities"
+          class:active={path.startsWith("/activities")}
+          aria-current={path.startsWith("/activities") ? "page" : undefined}
+        >
           Activities
         </a>
-        <a href="/inbox" class="inbox-link" class:active={path.startsWith("/inbox")}>
+        <a
+          href="/inbox"
+          class="inbox-link"
+          class:active={path.startsWith("/inbox")}
+          aria-current={path.startsWith("/inbox") ? "page" : undefined}
+        >
           <span>Inbox</span>
           {#if inbox.count > 0}
-            <span class="inbox-badge" aria-label={`${inbox.count} untriaged`}>
+            <span class="inbox-badge tabular-nums" aria-hidden="true">
               {inbox.count}
+            </span>
+            <span class="sr-only">
+              ({inbox.count} {inbox.count === 1 ? "photo" : "photos"} waiting)
             </span>
           {/if}
         </a>
-        <a href="/students" class:active={path.startsWith("/students")}>
+        <a
+          href="/students"
+          class:active={path.startsWith("/students")}
+          aria-current={path.startsWith("/students") ? "page" : undefined}
+        >
           Students
         </a>
-        <a href="/reports" class:active={path.startsWith("/reports")}>
+        <a
+          href="/reports"
+          class:active={path.startsWith("/reports")}
+          aria-current={path.startsWith("/reports") ? "page" : undefined}
+        >
           Reports
         </a>
-        <a href="/backups" class:active={path.startsWith("/backups")}>
+        <a
+          href="/backups"
+          class:active={path.startsWith("/backups")}
+          aria-current={path.startsWith("/backups") ? "page" : undefined}
+        >
           Backups
         </a>
       </nav>
       <div class="right-controls">
         <SemesterMenu />
-        <button
-          type="button"
-          class="help-btn"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-          onclick={() => (shortcutsOpen = true)}
-        >
-          ?
-        </button>
+        <Tooltip text="Keyboard shortcuts (?)">
+          <button
+            type="button"
+            class="help-btn"
+            aria-label="Keyboard shortcuts"
+            onclick={() => (shortcutsOpen = true)}
+          >
+            ?
+          </button>
+        </Tooltip>
       </div>
     </div>
   </header>
 
-  <main class="container">
+  <main class="container" id="main-content" tabindex="-1">
+    {#if semesters.error}
+      <div class="banner-error global-banner" role="alert">
+        <span>{semesters.error}</span>
+        <button
+          type="button"
+          class="error-dismiss"
+          aria-label="Dismiss semester error"
+          onclick={() => (semesters.error = null)}
+        >
+          ✕
+        </button>
+      </div>
+    {/if}
     {#if inbox.error && !path.startsWith("/inbox")}
-      <div class="banner-error global-inbox-error" role="alert">
+      <div class="banner-error global-banner" role="alert">
         <span>{inbox.error}</span>
         <button
           type="button"
@@ -231,18 +313,24 @@
     {@render children()}
   </main>
 
-  {#if draggingToInbox}
-    <div class="inbox-drop-overlay" aria-live="polite">
-      <div class="inbox-drop-card">
-        <strong>Drop photos or folders to add to Inbox</strong>
-        <span>Originals stay untouched on disk.</span>
+  <DropOverlay
+    visible={draggingToInbox}
+    title="Drop photos or folders to add to Inbox"
+  />
+
+  <div class="importing-live" aria-live="polite" aria-atomic="true">
+    {#if inbox.importing}
+      <div class="importing-pill" role="status">
+        <span class="importing-spinner" aria-hidden="true"></span>
+        <span>Copying photos to Inbox…</span>
       </div>
-    </div>
-  {/if}
+    {/if}
+  </div>
 
   {#if inbox.importToast}
     <Toast
       message={inbox.importToast.message}
+      duration={inbox.importToast.verifiedOriginals.length > 0 ? 0 : 6000}
       actionLabel={inbox.importToast.verifiedOriginals.length > 0
         ? inbox.trashingOriginals
           ? "Moving…"
@@ -262,11 +350,30 @@
 {/if}
 
 <style>
+  .skip-link {
+    position: fixed;
+    top: -100px;
+    left: 1rem;
+    z-index: 100;
+    padding: 0.5rem 0.9rem;
+    border-radius: 10px;
+    background: var(--ink);
+    color: #fff;
+    font-size: 0.88rem;
+    font-weight: 600;
+    text-decoration: none;
+    box-shadow: 0 8px 20px rgba(28, 31, 26, 0.25);
+  }
+
+  .skip-link:focus {
+    top: 0.65rem;
+  }
+
   .topbar {
     position: sticky;
     top: 0;
     z-index: 10;
-    background: rgba(244, 241, 234, 0.92);
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
     backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--line);
   }
@@ -290,9 +397,9 @@
     font-size: 0.98rem;
   }
 
-  .mark {
-    color: var(--accent);
-    font-size: 1rem;
+  .brand-icon {
+    flex: none;
+    border-radius: 4px;
   }
 
   nav {
@@ -307,6 +414,9 @@
     font-size: 0.88rem;
     font-weight: 600;
     color: var(--muted);
+    transition:
+      background var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease);
   }
 
   nav a.inbox-link {
@@ -354,7 +464,7 @@
     height: 1.85rem;
     padding: 0;
     border-radius: 999px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--border-control);
     background: var(--surface);
     color: var(--muted);
     font-size: 0.85rem;
@@ -368,38 +478,8 @@
 
   .help-btn:hover {
     color: var(--ink);
-    border-color: #cfc9ba;
+    border-color: var(--ink);
     background: var(--surface-2);
-  }
-
-  .inbox-drop-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    pointer-events: none;
-    background: rgba(34, 38, 31, 0.16);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 2rem;
-  }
-
-  .inbox-drop-card {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.25rem;
-    padding: 1.4rem 2rem;
-    border-radius: 16px;
-    border: 2px dashed var(--accent);
-    background: rgba(244, 241, 234, 0.96);
-    color: var(--ink);
-    box-shadow: 0 16px 40px rgba(28, 31, 26, 0.18);
-  }
-
-  .inbox-drop-card span {
-    font-size: 0.85rem;
-    color: var(--muted);
   }
 
   .vault-loading,
@@ -413,7 +493,11 @@
     padding: 2rem;
   }
 
-  .global-inbox-error {
+  main:focus {
+    outline: none;
+  }
+
+  .global-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -422,6 +506,11 @@
   }
 
   .error-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
     border: none;
     background: transparent;
     color: inherit;
@@ -434,5 +523,42 @@
 
   .error-dismiss:hover {
     background: rgba(171, 67, 43, 0.12);
+  }
+
+  .importing-live {
+    display: contents;
+  }
+
+  .importing-pill {
+    position: fixed;
+    left: 50%;
+    bottom: var(--toast-bottom, 1.4rem);
+    transform: translateX(-50%);
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.6rem 1rem;
+    border-radius: 12px;
+    background: var(--ink);
+    color: #fff;
+    font-size: 0.85rem;
+    font-weight: 600;
+    box-shadow: 0 10px 28px rgba(28, 31, 26, 0.3);
+  }
+
+  .importing-spinner {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-top-color: #fff;
+    animation: spin 750ms linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 </style>

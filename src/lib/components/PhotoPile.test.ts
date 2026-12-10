@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   movePhotosToActivity: vi.fn(),
   movePhotosToUnassigned: vi.fn(),
   trashPhoto: vi.fn(),
+  trashPhotos: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
@@ -34,6 +35,7 @@ vi.mock("$lib/api", async () => {
       movePhotosToActivity: mocks.movePhotosToActivity,
       movePhotosToUnassigned: mocks.movePhotosToUnassigned,
       trashPhoto: mocks.trashPhoto,
+      trashPhotos: mocks.trashPhotos,
     },
   };
 });
@@ -208,7 +210,7 @@ describe("PhotoPile filters and Queue tray coordination", () => {
 
     await fireEvent.click(suggestionsPill);
     expect(screen.getByRole("button", { name: "suggested.jpg" })).toBeTruthy();
-    expect(screen.queryByText("Missing file")).toBeNull();
+    expect(screen.queryByText("Missing from Vault")).toBeNull();
 
     // When suggestions drop to zero, active contextual filter falls back to All
     await rerender({
@@ -221,7 +223,7 @@ describe("PhotoPile filters and Queue tray coordination", () => {
 
     expect(screen.queryByRole("button", { name: /Has suggestions/ })).toBeNull();
     expect(screen.getByRole("button", { name: "suggested.jpg" })).toBeTruthy();
-    expect(screen.getByText("Missing file")).toBeTruthy();
+    expect(screen.getByText("Missing from Vault")).toBeTruthy();
   });
 
   it("resets the pile filter to All when focusPhotoId targets a photo hidden by the active filter", async () => {
@@ -528,5 +530,146 @@ describe("PhotoPile move, unassign, and trash actions", () => {
 
     expect(mocks.trashPhoto).toHaveBeenCalledWith(102);
     expect(onchanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows Off-roster tag label when a photo is tagged only with a removed student", () => {
+    const offRosterPhoto: Photo = {
+      id: 109,
+      activityId: 5,
+      tagSources: { 999: "manual" },
+      path: "/photos/off.jpg",
+      fileName: "off.jpg",
+      exists: true,
+    };
+
+    render(PhotoPile, {
+      photos: [offRosterPhoto],
+      roster,
+      onchanged: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Off-roster tag" }),
+    ).toBeTruthy();
+  });
+
+  it("supports bulk selection with PhotoSelectionBar two-step confirmation and syncs --toast-bottom", async () => {
+    mocks.trashPhotos.mockResolvedValue(2);
+    const onchanged = vi.fn();
+
+    render(PhotoPile, {
+      photos,
+      roster,
+      onchanged,
+    });
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Select first.jpg" }),
+    );
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Select second.jpg" }),
+      { shiftKey: true },
+    );
+
+    const toolbar = screen.getByRole("toolbar", {
+      name: "Selected activity photos",
+    });
+    expect(toolbar.textContent).toContain("2 photos selected");
+    expect(
+      document.documentElement.style.getPropertyValue("--toast-bottom"),
+    ).toBe("5.5rem");
+
+    // Two-step confirmation for bulk Move to Unassigned can be cancelled
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Move to Unassigned" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Confirm move to Unassigned" }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Two-step confirmation for bulk Move to Trash (>1 photo)
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Move to Trash" }),
+    );
+    expect(mocks.trashPhotos).not.toHaveBeenCalled();
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Confirm Trash (2)" }),
+    );
+
+    expect(mocks.trashPhotos).toHaveBeenCalledWith([101, 102]);
+    expect(onchanged).toHaveBeenCalledTimes(1);
+    expect(
+      document.documentElement.style.getPropertyValue("--toast-bottom"),
+    ).toBe("");
+  });
+
+  it("snapshots lightbox photo IDs so tagging under Untagged filter does not eject the open photo", async () => {
+    mocks.setPhotoTags.mockResolvedValue(undefined);
+    const untagged: Photo = {
+      id: 201,
+      activityId: 5,
+      tagSources: {},
+      path: "/photos/u1.jpg",
+      fileName: "u1.jpg",
+      exists: true,
+    };
+
+    const { rerender } = render(PhotoPile, {
+      photos: [untagged],
+      roster,
+      onchanged: vi.fn(),
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Untagged (1)" }));
+    await fireEvent.click(screen.getByRole("button", { name: "u1.jpg" }));
+
+    expect(
+      screen.getByRole("dialog", { name: "Photo viewer: u1.jpg" }),
+    ).toBeTruthy();
+
+    // Simulate parent updating tagSources so the photo leaves the Untagged filter
+    await rerender({
+      photos: [{ ...untagged, tagSources: { 1: "manual" } }],
+      roster,
+      onchanged: vi.fn(),
+    });
+    await tick();
+
+    // Lightbox stays open on u1.jpg with updated tag state
+    const dialog = screen.getByRole("dialog", { name: "Photo viewer: u1.jpg" });
+    expect(dialog).toBeTruthy();
+    expect(dialog.textContent).toContain("Maya Lin");
+  });
+
+  it("disables Reveal and Copy on missing photos and shows Show all photos button on empty filter", async () => {
+    const missingPhoto: Photo = {
+      id: 110,
+      activityId: 5,
+      tagSources: { 1: "manual" },
+      path: "/photos/gone.jpg",
+      fileName: "gone.jpg",
+      exists: false,
+    };
+
+    render(PhotoPile, {
+      photos: [missingPhoto],
+      roster,
+      onchanged: vi.fn(),
+    });
+
+    expect(
+      (screen.getByRole("button", { name: "Reveal" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Untagged (0)" }));
+    const showAll = screen.getByRole("button", { name: "Show all photos" });
+    await fireEvent.click(showAll);
+    expect(screen.getByRole("button", { name: "gone.jpg" })).toBeTruthy();
   });
 });

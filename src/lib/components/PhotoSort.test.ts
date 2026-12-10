@@ -100,39 +100,39 @@ describe("PhotoSort", () => {
 
     // Select all in Maya Lin's group
     await fireEvent.click(
-      within(mayaGroup).getByRole("button", { name: "Select all" }),
+      within(mayaGroup).getByRole("button", { name: "Select all for Maya Lin" }),
     );
     expect(screen.getByText("2 photos selected")).toBeTruthy();
     expect(
-      within(mayaGroup).getByRole("button", { name: "Clear" }),
+      within(mayaGroup).getByRole("button", { name: "Clear Maya Lin selection" }),
     ).toBeTruthy();
     expect(
-      within(noahGroup).getByRole("button", { name: "Select all" }),
+      within(noahGroup).getByRole("button", { name: "Select all for Noah Patel" }),
     ).toBeTruthy();
 
     // Select all in Untagged group
     await fireEvent.click(
-      within(untaggedGroup).getByRole("button", { name: "Select all" }),
+      within(untaggedGroup).getByRole("button", { name: "Select all for Untagged" }),
     );
     expect(screen.getByText("3 photos selected")).toBeTruthy();
     expect(
-      within(untaggedGroup).getByRole("button", { name: "Clear" }),
+      within(untaggedGroup).getByRole("button", { name: "Clear Untagged selection" }),
     ).toBeTruthy();
 
     // Clear Maya Lin's group preserves Untagged selection
     await fireEvent.click(
-      within(mayaGroup).getByRole("button", { name: "Clear" }),
+      within(mayaGroup).getByRole("button", { name: "Clear Maya Lin selection" }),
     );
     expect(screen.getByText("1 photo selected")).toBeTruthy();
     expect(
-      within(mayaGroup).getByRole("button", { name: "Select all" }),
+      within(mayaGroup).getByRole("button", { name: "Select all for Maya Lin" }),
     ).toBeTruthy();
     expect(
-      within(untaggedGroup).getByRole("button", { name: "Clear" }),
+      within(untaggedGroup).getByRole("button", { name: "Clear Untagged selection" }),
     ).toBeTruthy();
   });
 
-  it("shows a Clear button in the sticky export bar when one or more photos are selected", async () => {
+  it("shows a Clear button in PhotoSelectionBar when one or more photos are selected", async () => {
     const roster = [
       makeRosterEntry(1, "Maya Lin"),
       makeRosterEntry(2, "Noah Patel"),
@@ -144,23 +144,29 @@ describe("PhotoSort", () => {
 
     render(PhotoSort, { photos, roster });
 
-    const exportBar = screen.getByText("Click photos to select them.").closest(
-      ".export-bar",
-    ) as HTMLElement;
-    expect(within(exportBar).queryByRole("button", { name: "Clear" })).toBeNull();
+    const initialBar = screen.getByRole("toolbar", {
+      name: "Export selected photos",
+    });
+    expect(within(initialBar).queryByRole("button", { name: "Clear" })).toBeNull();
 
     // Select a photo
-    await fireEvent.click(screen.getByRole("button", { name: "maya-1.jpg" }));
+    const mayaThumb = screen.getByRole("button", { name: "maya-1.jpg" });
+    expect(mayaThumb.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(mayaThumb);
+    expect(mayaThumb.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("1 photo selected")).toBeTruthy();
 
-    const clearBtn = within(exportBar).getByRole("button", { name: "Clear" });
+    const activeBar = screen.getByRole("toolbar", {
+      name: "Export selected photos",
+    });
+    const clearBtn = within(activeBar).getByRole("button", { name: "Clear" });
     await fireEvent.click(clearBtn);
 
     expect(screen.getByText("Click photos to select them.")).toBeTruthy();
-    expect(within(exportBar).queryByRole("button", { name: "Clear" })).toBeNull();
+    expect(mayaThumb.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("opens the lightbox via the zoom button or Space on a focused thumbnail and toggles export selection in place", async () => {
+  it("opens the lightbox via the zoom button or double-click without hijacking Space on thumbnails, and toggles export selection in place", async () => {
     const roster = [makeRosterEntry(1, "Maya Lin")];
     const photos = [
       makePhoto(101, "maya-1.jpg", [1]),
@@ -210,9 +216,13 @@ describe("PhotoSort", () => {
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // Pressing Space on a focused thumbnail opens the lightbox without toggling selection
+    // Pressing Space on a focused thumbnail does not hijack into lightbox
     firstThumb.focus();
     await fireEvent.keyDown(firstThumb, { key: " " });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Double-clicking the image wrapper opens the lightbox
+    await fireEvent.dblClick(firstThumb.parentElement as HTMLElement);
     const reopened = screen.getByRole("dialog", {
       name: "Photo viewer: maya-1.jpg",
     });
@@ -220,7 +230,21 @@ describe("PhotoSort", () => {
     expect(
       within(reopened).getByRole("button", { name: "Selected ✓" }),
     ).toBeTruthy();
-    expect(screen.getByText("2 photos selected")).toBeTruthy();
+  });
+
+  it("places photos tagged only with removed students into an Off-roster group", () => {
+    const roster = [makeRosterEntry(1, "Maya Lin")];
+    const photos = [
+      makePhoto(101, "maya-1.jpg", [1]),
+      makePhoto(102, "off-roster.jpg", [999]),
+    ];
+
+    render(PhotoSort, { photos, roster });
+
+    const offRosterGroup = screen.getByRole("region", { name: "Off-roster" });
+    expect(
+      within(offRosterGroup).getByRole("button", { name: "off-roster.jpg" }),
+    ).toBeTruthy();
   });
 
   it("shows an auto-dismissing export notice with a Reveal in Finder button for the destination folder", async () => {
@@ -240,7 +264,7 @@ describe("PhotoSort", () => {
 
     const mayaGroup = screen.getByRole("region", { name: "Maya Lin" });
     await fireEvent.click(
-      within(mayaGroup).getByRole("button", { name: "Select all" }),
+      within(mayaGroup).getByRole("button", { name: "Select all for Maya Lin" }),
     );
 
     await fireEvent.click(

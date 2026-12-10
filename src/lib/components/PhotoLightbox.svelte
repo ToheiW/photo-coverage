@@ -12,7 +12,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, untrack, type Snippet } from "svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorMessage, mediaUrl } from "$lib/api";
   import { isTopmostDialog, portal, trapDialogTab } from "$lib/dialog";
@@ -24,6 +24,12 @@
     isSelected,
     ontoggleSelect,
     ontrash,
+    busy = false,
+    subtitle,
+    error,
+    actionLabel,
+    onaction,
+    footer,
   }: {
     items: LightboxItem[];
     initialIndex?: number;
@@ -31,6 +37,12 @@
     isSelected?: (item: LightboxItem) => boolean;
     ontoggleSelect?: (item: LightboxItem) => void;
     ontrash?: (item: LightboxItem) => void;
+    busy?: boolean;
+    subtitle?: string;
+    error?: string;
+    actionLabel?: string;
+    onaction?: (item: LightboxItem) => void;
+    footer?: Snippet<[LightboxItem]>;
   } = $props();
 
   let index = $state(
@@ -50,9 +62,29 @@
   );
 
   let dialog = $state<HTMLElement | null>(null);
+  let pointerStartedInside = false;
   let copied = $state(false);
   let actionError = $state("");
+  let liveMessage = $state("");
+  let failedPath = $state<string | null>(null);
+  let loadedPath = $state<string | null>(null);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let broken = $derived(
+    current ? !current.exists || failedPath === current.path : false,
+  );
+  let imageLoading = $derived(
+    current ? !broken && loadedPath !== current.path : false,
+  );
+  let displayError = $derived(error || actionError);
+
+  let shortcutHints = $derived.by(() => {
+    const parts: string[] = [];
+    if (items.length > 1) parts.push("← / → Navigate");
+    if (ontoggleSelect) parts.push("Space Select");
+    parts.push("Esc Close");
+    return parts.join(" · ");
+  });
 
   function clearFeedback() {
     copied = false;
@@ -70,8 +102,8 @@
   async function handleReveal() {
     if (!current) return;
     actionError = "";
-    if (!current.exists) {
-      actionError = "That file has moved or been deleted.";
+    if (broken) {
+      actionError = "This photo file is missing from your Vault.";
       return;
     }
     try {
@@ -84,13 +116,14 @@
   async function handleCopy() {
     if (!current) return;
     actionError = "";
-    if (!current.exists) {
-      actionError = "That file has moved or been deleted.";
+    if (broken) {
+      actionError = "This photo file is missing from your Vault.";
       return;
     }
     try {
       await api.copyPhotoToClipboard(current.path);
       copied = true;
+      liveMessage = `Copied ${current.fileName} to clipboard.`;
       if (copiedTimer) clearTimeout(copiedTimer);
       copiedTimer = setTimeout(() => {
         copied = false;
@@ -103,16 +136,51 @@
 
   function prev() {
     if (safeIndex > 0) {
-      index = safeIndex - 1;
+      const nextIndex = safeIndex - 1;
+      index = nextIndex;
       clearFeedback();
+      const target = items[nextIndex];
+      if (target) {
+        liveMessage = `Photo ${nextIndex + 1} of ${items.length}: ${target.fileName}`;
+      }
     }
   }
 
   function next() {
     if (safeIndex < items.length - 1) {
-      index = safeIndex + 1;
+      const nextIndex = safeIndex + 1;
+      index = nextIndex;
       clearFeedback();
+      const target = items[nextIndex];
+      if (target) {
+        liveMessage = `Photo ${nextIndex + 1} of ${items.length}: ${target.fileName}`;
+      }
     }
+  }
+
+  function lightboxPortal(node: HTMLElement) {
+    const inertSiblings: HTMLElement[] = [];
+    for (const child of Array.from(document.body.children)) {
+      if (
+        child instanceof HTMLElement &&
+        child !== node &&
+        !child.hasAttribute("inert") &&
+        child.tagName !== "SCRIPT" &&
+        child.tagName !== "STYLE"
+      ) {
+        child.setAttribute("inert", "");
+        inertSiblings.push(child);
+      }
+    }
+    const portalHandle = portal(node, () => dialog?.focus());
+    return {
+      destroy() {
+        for (const child of inertSiblings) {
+          child.removeAttribute("inert");
+        }
+        portalHandle.destroy();
+      },
+    };
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -139,7 +207,8 @@
     if (
       (event.key === " " || event.key === "Enter") &&
       ontoggleSelect &&
-      current
+      current &&
+      !busy
     ) {
       const active = document.activeElement;
       const onInteractiveControl =
@@ -163,8 +232,17 @@
 <div
   class="backdrop"
   role="presentation"
-  onclick={onclose}
-  use:portal={() => dialog?.focus()}
+  onpointerdown={(event) => {
+    pointerStartedInside = event.target !== event.currentTarget;
+  }}
+  onclick={(event) => {
+    const startedInside = pointerStartedInside;
+    pointerStartedInside = false;
+    if (!startedInside && event.target === event.currentTarget) {
+      onclose();
+    }
+  }}
+  use:lightboxPortal
 >
   <div
     class="lightbox"
@@ -175,11 +253,20 @@
     tabindex="-1"
     onclick={(event) => event.stopPropagation()}
   >
+    <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+      {liveMessage}
+    </span>
+
     <header class="bar">
       <div class="meta">
-        <span class="filename">{current?.fileName ?? ""}</span>
-        {#if items.length > 0}
-          <span class="position">{safeIndex + 1} of {items.length}</span>
+        <div class="meta-primary">
+          <span class="filename">{current?.fileName ?? ""}</span>
+          {#if items.length > 0}
+            <span class="position">{safeIndex + 1} of {items.length}</span>
+          {/if}
+        </div>
+        {#if subtitle}
+          <span class="subtitle">{subtitle}</span>
         {/if}
       </div>
       <div class="actions">
@@ -189,16 +276,27 @@
               type="button"
               class="bar-btn select-btn"
               class:selected
+              disabled={busy}
               aria-pressed={selected}
               onclick={() => ontoggleSelect(current)}
             >
               {selected ? "Selected ✓" : "Select"}
             </button>
           {/if}
+          {#if actionLabel && onaction}
+            <button
+              type="button"
+              class="bar-btn"
+              disabled={busy}
+              onclick={() => onaction(current)}
+            >
+              {actionLabel}
+            </button>
+          {/if}
           <button
             type="button"
             class="bar-btn"
-            disabled={!current.exists}
+            disabled={broken || busy}
             onclick={handleReveal}
           >
             Reveal in Finder
@@ -206,7 +304,7 @@
           <button
             type="button"
             class="bar-btn"
-            disabled={!current.exists}
+            disabled={broken || busy}
             onclick={handleCopy}
           >
             {copied ? "Copied" : "Copy"}
@@ -215,6 +313,7 @@
             <button
               type="button"
               class="bar-btn danger-btn"
+              disabled={busy}
               onclick={() => ontrash(current)}
             >
               Move to Trash
@@ -232,8 +331,8 @@
       </div>
     </header>
 
-    {#if actionError}
-      <p class="lightbox-error" role="alert">{actionError}</p>
+    {#if displayError}
+      <p class="lightbox-error" role="alert">{displayError}</p>
     {/if}
 
     <div class="stage">
@@ -251,9 +350,18 @@
 
       <div class="stage-body">
         {#if current}
-          {#if current.exists}
+          {#if !broken}
             <div class="stage-frame">
-              <img src={mediaUrl(current.path)} alt={current.fileName} />
+              {#if imageLoading}
+                <span class="stage-loading" role="status">Loading photo…</span>
+              {/if}
+              <img
+                class:loaded={!imageLoading}
+                src={mediaUrl(current.path)}
+                alt={current.fileName}
+                onload={() => (loadedPath = current.path)}
+                onerror={() => (failedPath = current.path)}
+              />
               {#if current.box}
                 <span
                   class="face-box"
@@ -264,7 +372,12 @@
             </div>
           {:else}
             <div class="missing">
-              <p>Missing file</p>
+              <p class="missing-title">Missing from Vault</p>
+              <p class="missing-copy">
+                This photo file is no longer in your Vault.{ontrash
+                  ? " Move this entry to Trash if you no longer need it."
+                  : ""}
+              </p>
               <p class="missing-path">{current.path}</p>
             </div>
           {/if}
@@ -284,16 +397,23 @@
       {/if}
     </div>
 
-    {#if current && current.taggedNames !== undefined}
+    {#if current}
       <footer class="foot">
-        <p class="tag-summary">
-          {#if current.taggedNames.length > 0}
-            <span class="tag-label">Tagged:</span>
-            {current.taggedNames.join(", ")}
-          {:else}
-            <span class="untagged">Untagged</span>
-          {/if}
-        </p>
+        {#if footer}
+          <div class="foot-custom">
+            {@render footer(current)}
+          </div>
+        {:else if current.taggedNames !== undefined}
+          <p class="tag-summary">
+            {#if current.taggedNames.length > 0}
+              <span class="tag-label">Tagged:</span>
+              {current.taggedNames.join(", ")}
+            {:else}
+              <span class="untagged">Untagged</span>
+            {/if}
+          </p>
+        {/if}
+        <span class="shortcut-hint">{shortcutHints}</span>
       </footer>
     {/if}
   </div>
@@ -332,6 +452,13 @@
     outline: none;
   }
 
+  .lightbox :global(:focus-visible),
+  .bar-btn:focus-visible,
+  .nav:focus-visible {
+    outline: 2px solid #8ee0c6;
+    outline-offset: 2px;
+  }
+
   @keyframes backdrop-in {
     from {
       opacity: 0;
@@ -358,6 +485,13 @@
 
   .meta {
     display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+  }
+
+  .meta-primary {
+    display: flex;
     align-items: baseline;
     gap: 0.75rem;
     min-width: 0;
@@ -373,8 +507,17 @@
 
   .position {
     font-size: 0.8rem;
-    color: rgba(244, 241, 234, 0.65);
+    font-variant-numeric: tabular-nums;
+    color: rgba(244, 241, 234, 0.72);
     flex: none;
+  }
+
+  .subtitle {
+    font-size: 0.78rem;
+    color: rgba(244, 241, 234, 0.72);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .actions {
@@ -382,10 +525,12 @@
     align-items: center;
     gap: 0.45rem;
     flex: none;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .bar-btn {
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     background: rgba(255, 255, 255, 0.08);
     color: #f4f1ea;
     font-size: 0.8rem;
@@ -393,6 +538,7 @@
     padding: 0.35rem 0.7rem;
     border-radius: 8px;
     cursor: pointer;
+    white-space: nowrap;
   }
 
   .bar-btn:hover:not(:disabled) {
@@ -443,6 +589,7 @@
     position: relative;
     flex: 1;
     min-height: 0;
+    overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -450,6 +597,7 @@
   }
 
   .stage-body {
+    container-type: size;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -462,19 +610,36 @@
   .stage-frame {
     position: relative;
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
     max-width: 100%;
     max-height: 100%;
+    min-height: 0;
+  }
+
+  .stage-loading {
+    position: absolute;
+    font-size: 0.84rem;
+    color: rgba(244, 241, 234, 0.72);
+    pointer-events: none;
   }
 
   .stage-frame img {
     display: block;
     max-width: 100%;
-    max-height: calc(100vh - 10rem);
-    max-height: calc(100dvh - 10rem);
+    max-height: 100%;
+    max-width: 100cqw;
+    max-height: 100cqh;
     width: auto;
     height: auto;
     object-fit: contain;
     border-radius: 6px;
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--ease);
+  }
+
+  .stage-frame img.loaded {
+    opacity: 1;
   }
 
   .face-box {
@@ -486,10 +651,20 @@
   }
 
   .foot {
-    padding: 0.65rem 1rem;
+    padding: 0.6rem 1rem;
     background: rgba(255, 255, 255, 0.04);
     border-top: 1px solid rgba(255, 255, 255, 0.08);
     flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+  }
+
+  .foot-custom {
+    flex: 1;
+    min-width: 0;
   }
 
   .tag-summary {
@@ -499,13 +674,20 @@
   }
 
   .tag-label {
-    color: rgba(244, 241, 234, 0.6);
+    color: rgba(244, 241, 234, 0.68);
     margin-right: 0.3rem;
   }
 
   .untagged {
     font-style: italic;
-    color: rgba(244, 241, 234, 0.6);
+    color: rgba(244, 241, 234, 0.68);
+  }
+
+  .shortcut-hint {
+    margin-left: auto;
+    font-size: 0.74rem;
+    color: rgba(244, 241, 234, 0.66);
+    white-space: nowrap;
   }
 
   .nav {
@@ -514,7 +696,7 @@
     transform: translateY(-50%);
     width: 2.4rem;
     height: 2.4rem;
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.18);
     background: rgba(28, 31, 26, 0.78);
     color: #f4f1ea;
     font-size: 1.5rem;
@@ -545,13 +727,27 @@
 
   .missing {
     text-align: center;
-    color: rgba(244, 241, 234, 0.72);
+    color: rgba(244, 241, 234, 0.88);
     padding: 2rem;
+    max-width: 34rem;
+  }
+
+  .missing-title {
+    margin: 0 0 0.4rem;
+    font-weight: 700;
+    font-size: 1rem;
+  }
+
+  .missing-copy {
+    margin: 0 0 0.75rem;
+    font-size: 0.86rem;
+    color: rgba(244, 241, 234, 0.78);
   }
 
   .missing-path {
-    font-size: 0.78rem;
-    opacity: 0.7;
+    margin: 0;
+    font-size: 0.75rem;
+    color: rgba(244, 241, 234, 0.56);
     word-break: break-all;
   }
 </style>

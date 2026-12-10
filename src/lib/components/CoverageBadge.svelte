@@ -6,10 +6,12 @@
     photographed,
     total,
     missingStudents = [],
+    tooltipFocusable = true,
   }: {
     photographed: number;
     total: number;
     missingStudents?: string[];
+    tooltipFocusable?: boolean;
   } = $props();
 
   let missing = $derived(Math.max(0, total - photographed));
@@ -34,7 +36,7 @@
 {/snippet}
 
 {#if tooltipText}
-  <Tooltip text={tooltipText}>
+  <Tooltip text={tooltipText} focusable={tooltipFocusable}>
     {@render badge()}
   </Tooltip>
 {:else}
@@ -49,12 +51,13 @@
     border-radius: 999px;
     font-size: 0.76rem;
     font-weight: 700;
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
 
   .open {
     background: var(--warn-soft);
-    color: var(--warn);
+    color: color-mix(in srgb, var(--warn) 84%, var(--ink));
   }
 
   .done {
@@ -63,7 +66,7 @@
   }
 
   .empty {
-    background: rgba(34, 38, 31, 0.06);
-    color: var(--muted);
+    background: color-mix(in srgb, var(--ink) 6%, var(--surface));
+    color: color-mix(in srgb, var(--muted) 80%, var(--ink));
   }
 </style>

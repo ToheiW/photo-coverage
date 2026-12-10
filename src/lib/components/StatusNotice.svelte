@@ -15,35 +15,81 @@
     actions?: Snippet;
   } = $props();
 
+  let hovered = $state(false);
+  let focused = $state(false);
+  let noticeEl = $state<HTMLElement | null>(null);
+  let remainingMs = DEFAULT_DURATION_MS;
+  let lastMessageKey = "";
+
   $effect(() => {
-    if (!message) return;
+    const key = `${message}\0${duration}`;
+    if (key !== lastMessageKey) {
+      lastMessageKey = key;
+      remainingMs = duration;
+    }
+
+    if (!message || duration <= 0) return;
+    if (hovered || focused) return;
+
+    const wait = Math.max(0, remainingMs);
+    const startedAt = Date.now();
     const timer = setTimeout(() => {
+      remainingMs = 0;
       ondismiss();
-    }, duration);
-    return () => clearTimeout(timer);
+    }, wait);
+
+    return () => {
+      clearTimeout(timer);
+      remainingMs = Math.max(0, remainingMs - (Date.now() - startedAt));
+    };
   });
+
+  function handleFocusOut(event: FocusEvent) {
+    if (
+      event.relatedTarget instanceof Node &&
+      noticeEl?.contains(event.relatedTarget)
+    ) {
+      return;
+    }
+    focused = false;
+  }
 </script>
 
-{#if message}
-  <div class="banner-notice status-notice" role="status" aria-live="polite">
-    <span class="status-notice-text">{message}</span>
-    <span class="status-notice-controls">
-      {#if actions}
-        {@render actions()}
-      {/if}
-      <button
-        type="button"
-        class="status-notice-close"
-        aria-label="Dismiss notice"
-        onclick={ondismiss}
-      >
-        ✕
-      </button>
-    </span>
-  </div>
-{/if}
+<div class="status-notice-live" aria-live="polite" aria-atomic="true">
+  {#if message}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="banner-notice status-notice"
+      role="status"
+      bind:this={noticeEl}
+      onpointerenter={() => (hovered = true)}
+      onpointerleave={() => (hovered = false)}
+      onfocusin={() => (focused = true)}
+      onfocusout={handleFocusOut}
+    >
+      <span class="status-notice-text">{message}</span>
+      <span class="status-notice-controls">
+        {#if actions}
+          {@render actions()}
+        {/if}
+        <button
+          type="button"
+          class="status-notice-close"
+          aria-label="Dismiss notice"
+          onclick={ondismiss}
+        >
+          ✕
+        </button>
+      </span>
+    </div>
+  {/if}
+</div>
 
 <style>
+  .status-notice-live {
+    display: contents;
+  }
+
   .status-notice {
     display: flex;
     align-items: center;
@@ -68,16 +114,19 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    min-width: 32px;
+    min-height: 32px;
     border: none;
     border-radius: 6px;
     background: transparent;
     color: inherit;
-    font-size: 0.8rem;
+    font-size: 0.82rem;
     line-height: 1;
     cursor: pointer;
-    opacity: 0.75;
+    opacity: 0.78;
+    transition:
+      opacity var(--motion-fast) var(--ease),
+      background var(--motion-fast) var(--ease);
   }
 
   .status-notice-close:hover {

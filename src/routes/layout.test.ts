@@ -197,9 +197,14 @@ describe("Root layout Vault startup gates", () => {
     expect(
       await screen.findByRole("heading", { name: "Vault not found" }),
     ).toBeTruthy();
-    expect(screen.getByText("/Volumes/USB/Photo Vault")).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Create new Vault…" }),
+      screen.getAllByText("/Volumes/USB/Photo Vault").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getByRole("button", { name: "Try again" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("Start fresh with an empty Vault"),
     ).toBeTruthy();
     expect(screen.queryByRole("navigation")).toBeNull();
 
@@ -251,15 +256,60 @@ describe("Root layout Vault startup gates", () => {
     ).toBeTruthy();
     expect(mocks.listSemesters).not.toHaveBeenCalled();
   });
+
+  it("does not register drop or Tauri listeners if unmounted while getVaultStatus is in flight", async () => {
+    let resolveStatus!: (status: VaultStatus) => void;
+    mocks.getVaultStatus.mockReturnValue(
+      new Promise<VaultStatus>((resolve) => {
+        resolveStatus = resolve;
+      }),
+    );
+
+    const { unmount } = render(LayoutFixture);
+    unmount();
+
+    resolveStatus({
+      state: "ready",
+      vaultPath: "/Users/teacher/My Vault",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mocks.dropHandler).toBeNull();
+    expect(mocks.eventListeners.size).toBe(0);
+    expect(mocks.listSemesters).not.toHaveBeenCalled();
+    expect(mocks.listInbox).not.toHaveBeenCalled();
+  });
+
+  it("ignores getVaultStatus rejection after unmount", async () => {
+    let rejectStatus!: (reason?: unknown) => void;
+    mocks.getVaultStatus.mockReturnValue(
+      new Promise<VaultStatus>((_, reject) => {
+        rejectStatus = reject;
+      }),
+    );
+
+    const { unmount } = render(LayoutFixture);
+    unmount();
+
+    rejectStatus(new Error("Vault check failed"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mocks.dropHandler).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });
 
 describe("Root layout Inbox badge, global drop routing, and Dock drops", () => {
   it("hides the Inbox badge when empty and updates it live when inbox-changed fires", async () => {
     render(LayoutFixture);
 
-    const nav = await screen.findByRole("navigation");
+    const nav = await screen.findByRole("navigation", { name: "Primary" });
+    const activitiesLink = within(nav).getByRole("link", { name: "Activities" });
+    expect(activitiesLink.getAttribute("aria-current")).toBe("page");
     const inboxLink = within(nav).getByRole("link", { name: /Inbox/ });
-    expect(within(inboxLink).queryByLabelText(/untriaged/)).toBeNull();
+    expect(within(inboxLink).queryByText(/waiting/)).toBeNull();
 
     // Watcher emits inbox-changed when Finder drops 2 files into <vault>/inbox/.
     mocks.listInbox.mockResolvedValue([
@@ -268,8 +318,8 @@ describe("Root layout Inbox badge, global drop routing, and Dock drops", () => {
     ]);
     mocks.eventListeners.get("inbox-changed")?.({ payload: null });
 
-    const badge = await within(inboxLink).findByLabelText("2 untriaged");
-    expect(badge.textContent?.trim()).toBe("2");
+    expect(await within(inboxLink).findByText("(2 photos waiting)")).toBeTruthy();
+    expect(within(inboxLink).getByText("2")).toBeTruthy();
   });
 
   it("routes global window drops to Inbox and offers Move originals to Trash in the toast", async () => {
@@ -293,8 +343,11 @@ describe("Root layout Inbox badge, global drop routing, and Dock drops", () => {
     mocks.dropHandler?.("drop", ["/Desktop/FieldTrip"]);
 
     expect(mocks.importToInbox).toHaveBeenCalledWith(["/Desktop/FieldTrip"]);
-    const toast = await screen.findByRole("status");
-    expect(toast.textContent).toContain("Added 2 photos · 1 already in Vault");
+    const toastText = await screen.findByText(
+      "Added 2 photos · 1 already in Vault",
+    );
+    const toast = toastText.closest('[role="status"]') as HTMLElement;
+    expect(toast).toBeTruthy();
 
     await fireEvent.click(
       within(toast).getByRole("button", { name: "Move originals to Trash" }),
@@ -334,18 +387,30 @@ describe("Root layout keyboard shortcuts", () => {
     const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
     expect(dialog).toBeTruthy();
 
-    // Navigation, search/creation, Roster, Lightbox, and Review queue shortcuts
+    // Navigation, search/creation, Inbox & Unassigned, Roster, Reports, Student detail, and Lightbox shortcuts
     expect(within(dialog).getByText(/⌘1/)).toBeTruthy();
     expect(within(dialog).getByText(/⌘5/)).toBeTruthy();
     expect(within(dialog).getByText("⌘N")).toBeTruthy();
     expect(within(dialog).getByText("⌘F")).toBeTruthy();
+    expect(within(dialog).getByText("⌘A")).toBeTruthy();
+    expect(within(dialog).getByText("A")).toBeTruthy();
     expect(within(dialog).getByText("M")).toBeTruthy();
+    expect(within(dialog).getByText("I")).toBeTruthy();
+    expect(within(dialog).getByText("E")).toBeTruthy();
     expect(within(dialog).getByText("←")).toBeTruthy();
     expect(within(dialog).getByText("→")).toBeTruthy();
     expect(within(dialog).getByText("Space")).toBeTruthy();
-    expect(within(dialog).getByText("Esc")).toBeTruthy();
-    expect(within(dialog).getByText("1–3")).toBeTruthy();
-    expect(within(dialog).getByText(/Review queue/i)).toBeTruthy();
+    expect(within(dialog).getAllByText("Esc").length).toBeGreaterThanOrEqual(2);
+    expect(within(dialog).getByText("1")).toBeTruthy();
+    expect(within(dialog).getByText("3")).toBeTruthy();
+    expect(
+      within(dialog).getAllByText(/Review queue/i).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(dialog).getByText(/Inbox & Unassigned/i)).toBeTruthy();
+    expect(within(dialog).getByText(/Inspect photo/i)).toBeTruthy();
+    expect(within(dialog).getByText(/Edit student/i)).toBeTruthy();
+    expect(within(dialog).getByText(/Activity photos/i)).toBeTruthy();
+    expect(within(dialog).getByText(/Backups & Vault/i)).toBeTruthy();
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(
@@ -410,5 +475,38 @@ describe("Root layout keyboard shortcuts", () => {
 
     await fireEvent.click(within(alert).getByRole("button", { name: "Dismiss error" }));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("toggles the Keyboard shortcuts modal closed when pressing ? while open", async () => {
+    render(LayoutFixture);
+    await screen.findByRole("button", { name: "Keyboard shortcuts" });
+
+    await fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(
+      screen.getByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeTruthy();
+
+    await fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(
+      screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
+    ).toBeNull();
+  });
+
+  it("surfaces semesters.error as a dismissible alert and provides a skip link", async () => {
+    render(LayoutFixture);
+    await screen.findByRole("navigation", { name: "Primary" });
+
+    expect(
+      screen.getByRole("link", { name: "Skip to main content" }),
+    ).toBeTruthy();
+
+    semesters.error = "Could not switch semester";
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not switch semester");
+
+    await fireEvent.click(
+      within(alert).getByRole("button", { name: "Dismiss semester error" }),
+    );
+    expect(semesters.error).toBeNull();
   });
 });

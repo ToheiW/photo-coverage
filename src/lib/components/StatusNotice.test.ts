@@ -102,4 +102,39 @@ describe("StatusNotice", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(ondismiss).not.toHaveBeenCalled();
   });
+
+  it("stays sticky when duration is 0 and pauses auto-dismiss on hover or focus", async () => {
+    vi.useFakeTimers();
+    const ondismiss = vi.fn();
+
+    const { rerender } = render(StatusNotice, {
+      props: {
+        message: "Important notice",
+        ondismiss,
+        duration: 0,
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(ondismiss).not.toHaveBeenCalled();
+
+    await rerender({
+      message: "Timed notice",
+      ondismiss,
+      duration: 5000,
+    });
+
+    const notice = screen.getByRole("status");
+    await vi.advanceTimersByTimeAsync(2000);
+    await fireEvent.focusIn(notice);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(ondismiss).not.toHaveBeenCalled();
+
+    await fireEvent.focusOut(notice, { relatedTarget: document.body });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(ondismiss).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ondismiss).toHaveBeenCalledTimes(1);
+  });
 });

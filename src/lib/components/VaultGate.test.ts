@@ -100,8 +100,9 @@ describe("VaultGate guided legacy migration flow", () => {
       await screen.findByRole("heading", { name: "Migrating to Vault…" }),
     ).toBeTruthy();
     expect(
-      screen.getByText(/Preparing Vault and pre-migration safety copy/i),
-    ).toBeTruthy();
+      screen.getAllByText(/Preparing your Vault and saving a safety backup/i)
+        .length,
+    ).toBeGreaterThanOrEqual(1);
 
     const emitProgress = mocks.eventListeners.get("vault-migration-progress");
     expect(emitProgress).toBeDefined();
@@ -254,5 +255,48 @@ describe("VaultGate guided legacy migration flow", () => {
       state: "ready",
       vaultPath: "/Users/teacher/My Vault",
     });
+  });
+
+  it("offers Try again and a demoted fresh-Vault disclosure on missing_vault, and scopes busy labels per button", async () => {
+    const onready = vi.fn();
+    const onretry = vi.fn();
+    let resolveOpen!: (status: VaultStatus) => void;
+    mocks.openDialog.mockResolvedValue("/Users/teacher/Found Vault");
+    mocks.openExistingVault.mockImplementation(
+      () =>
+        new Promise<VaultStatus>((resolve) => {
+          resolveOpen = resolve;
+        }),
+    );
+
+    render(VaultGate, {
+      props: {
+        status: {
+          state: "missing_vault",
+          configuredPath: "/Volumes/USB/Photo Vault",
+        },
+        onready,
+        onretry,
+      },
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onretry).toHaveBeenCalledTimes(1);
+
+    // Create new Vault is inside the disclosure, not a primary peer action.
+    const summary = screen.getByText("Start fresh with an empty Vault");
+    expect(summary).toBeTruthy();
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Locate Vault…" }),
+    );
+    expect(screen.getByRole("button", { name: "Opening…" })).toBeTruthy();
+    // Try again keeps its own label while disabled.
+    expect(
+      (screen.getByRole("button", { name: "Try again" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    resolveOpen({ state: "ready", vaultPath: "/Users/teacher/Found Vault" });
   });
 });

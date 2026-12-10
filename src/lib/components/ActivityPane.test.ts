@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   trashImportOriginals: vi.fn(),
   deleteActivity: vi.fn(),
   startFaceAnalysis: vi.fn(),
+  getFaceActivity: vi.fn(),
+  setPhotoCount: vi.fn(),
   saveDialog: vi.fn(),
   openDialog: vi.fn(),
   goto: vi.fn(),
@@ -54,6 +56,8 @@ vi.mock("$lib/api", async () => {
       trashImportOriginals: mocks.trashImportOriginals,
       deleteActivity: mocks.deleteActivity,
       startFaceAnalysis: mocks.startFaceAnalysis,
+      getFaceActivity: mocks.getFaceActivity,
+      setPhotoCount: mocks.setPhotoCount,
     },
   };
 });
@@ -108,6 +112,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getActivity.mockResolvedValue(makeActivityDetail());
   mocks.setLastActivityId.mockResolvedValue(undefined);
+  mocks.setPhotoCount.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -357,5 +362,218 @@ describe("ActivityPane delete activity confirmation", () => {
 
     expect(mocks.deleteActivity).toHaveBeenCalledWith(1);
     expect(mocks.goto).toHaveBeenCalledWith("/activities");
+  });
+});
+
+describe("ActivityPane reliability and UX fixes", () => {
+  it("re-starts face analysis when photos are added to an already-analysed activity (AD-1)", async () => {
+    const detail = makeActivityDetail();
+    detail.faces.job = {
+      status: "done",
+      analysed: 1,
+      total: 1,
+      unreadable: 0,
+      message: null,
+      consentedChildren: 1,
+      needsRescan: false,
+    };
+    detail.photos = [
+      {
+        id: 100,
+        activityId: 1,
+        tagSources: {},
+        path: "/vault/assets/photos/100/existing.jpg",
+        fileName: "existing.jpg",
+        exists: true,
+      },
+    ];
+    mocks.getActivity.mockResolvedValue(detail);
+    mocks.addPhotos.mockResolvedValue({
+      photos: [
+        ...detail.photos,
+        {
+          id: 101,
+          activityId: 1,
+          tagSources: {},
+          path: "/vault/assets/photos/101/new.jpg",
+          fileName: "new.jpg",
+          exists: true,
+        },
+      ],
+      added: 1,
+      duplicatesSkipped: 0,
+      nonImagesSkipped: 0,
+      verifiedOriginals: ["/Desktop/new.jpg"],
+    });
+    mocks.startFaceAnalysis.mockResolvedValue({
+      ...detail.faces.job,
+      status: "running",
+      analysed: 1,
+      total: 2,
+    });
+
+    render(ActivityPane, { props: { activityId: 1 } });
+    await screen.findByRole("button", { name: "Add photos…" });
+
+    mocks.dropHandler?.("drop", ["/Desktop/new.jpg"]);
+
+    await vi.waitFor(() => {
+      expect(mocks.startFaceAnalysis).toHaveBeenCalledWith(1);
+    });
+  });
+
+  it("offers Undo toast when clearing a count > 1 via the checkmark and writes back clamped negative input (AD-5, AD-25)", async () => {
+    const detail = makeActivityDetail();
+    detail.roster[0].photoCount = 4;
+    mocks.getActivity.mockResolvedValue(detail);
+
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const markBtn = await screen.findByRole("button", {
+      name: "Mark Maya Lin as not photographed",
+    });
+    await fireEvent.click(markBtn);
+
+    expect(mocks.setPhotoCount).toHaveBeenCalledWith(1, 7, 0);
+    const undoBtn = await screen.findByRole("button", { name: "Undo" });
+    await fireEvent.click(undoBtn);
+    expect(mocks.setPhotoCount).toHaveBeenLastCalledWith(1, 7, 4);
+
+    // Negative input is clamped and written back to the DOM
+    const countInput = screen.getByRole("spinbutton", {
+      name: "Photos of Maya Lin",
+    }) as HTMLInputElement;
+    await fireEvent.change(countInput, { target: { value: "-5" } });
+    expect(countInput.value).toBe("0");
+    expect(mocks.setPhotoCount).toHaveBeenLastCalledWith(1, 7, 0);
+  });
+
+  it("switches from Sort to Tag mode when Show this photo is clicked in Review queue (AD-6)", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    if (!Element.prototype.animate) {
+      Element.prototype.animate = vi.fn().mockReturnValue({
+        cancel: vi.fn(),
+        finish: vi.fn(),
+        onfinish: null,
+        finished: Promise.resolve(),
+      }) as unknown as typeof Element.prototype.animate;
+    }
+    const detail = makeActivityDetail();
+    detail.photos = [
+      {
+        id: 201,
+        activityId: 1,
+        tagSources: {},
+        path: "/vault/assets/photos/201/clay.jpg",
+        fileName: "clay.jpg",
+        exists: true,
+      },
+    ];
+    detail.faces = {
+      job: {
+        status: "done",
+        analysed: 1,
+        total: 1,
+        unreadable: 0,
+        message: null,
+        consentedChildren: 1,
+        needsRescan: false,
+      },
+      suggestions: [],
+      queue: [
+        {
+          faceId: 901,
+          photoId: 201,
+          box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+          candidates: [{ studentId: 7, name: "Maya Lin", score: 0.7 }],
+        },
+      ],
+    };
+    mocks.getActivity.mockResolvedValue(detail);
+
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const sortBtn = await screen.findByRole("button", { name: "Sort" });
+    await fireEvent.click(sortBtn);
+    expect(sortBtn.getAttribute("aria-pressed")).toBe("true");
+
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Show this photo" }),
+    );
+
+    const tagBtn = screen.getByRole("button", { name: "Tag" });
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(document.getElementById("photo-201")).toBeTruthy();
+  });
+
+  it("preserves loaded activity content when a background reload fails (AD-13)", async () => {
+    mocks.applyTagCounts.mockResolvedValue(0);
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    const syncBtn = await screen.findByRole("button", {
+      name: "Sync counts from tags",
+    });
+
+    mocks.getActivity.mockRejectedValueOnce("Database busy");
+    await fireEvent.click(syncBtn);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Database busy");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Clay sculpting" }),
+    ).toBeTruthy();
+  });
+
+  it("renders Uncategorised when categoryName is null and polls face progress after FaceTray Re-scan", async () => {
+    vi.useFakeTimers();
+    const detail = makeActivityDetail();
+    detail.activity.categoryId = null;
+    detail.activity.categoryName = null;
+    detail.photos = [
+      {
+        id: 201,
+        activityId: 1,
+        tagSources: {},
+        path: "/vault/assets/photos/201/clay.jpg",
+        fileName: "clay.jpg",
+        exists: true,
+      },
+    ];
+    detail.faces.job = {
+      status: "done",
+      analysed: 1,
+      total: 1,
+      unreadable: 0,
+      message: null,
+      consentedChildren: 1,
+      needsRescan: true,
+    };
+
+    const runningDetail = structuredClone(detail);
+    runningDetail.faces.job = {
+      ...detail.faces.job,
+      status: "running",
+      analysed: 0,
+      total: 1,
+      needsRescan: false,
+    };
+
+    mocks.getActivity
+      .mockResolvedValueOnce(detail)
+      .mockResolvedValueOnce(runningDetail)
+      .mockResolvedValue(detail);
+    mocks.startFaceAnalysis.mockResolvedValue(runningDetail.faces.job);
+    mocks.getFaceActivity.mockResolvedValue({
+      ...detail.faces,
+      job: { ...detail.faces.job, status: "done", needsRescan: false },
+    });
+
+    render(ActivityPane, { props: { activityId: 1 } });
+
+    expect(await screen.findByText("Uncategorised")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Re-scan" }));
+    await vi.advanceTimersByTimeAsync(900);
+
+    expect(mocks.getFaceActivity).toHaveBeenCalledWith(1);
   });
 });

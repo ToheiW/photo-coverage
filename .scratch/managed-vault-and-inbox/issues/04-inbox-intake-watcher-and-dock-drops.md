@@ -1,0 +1,16 @@
+# 04: Filesystem-backed Inbox intake, live watcher, Dock drops, and top-bar Inbox badge
+
+**What to build:** Introduce the filesystem-backed **Inbox** (`<vault>/inbox/` with no database rows until filed) so the teacher can drop photos or folders anywhere onto the app window (outside an open activity), onto the macOS Dock icon (including cold launches), or directly into `<vault>/inbox/` in Finder. Watch `inbox/` recursively with debounced refresh events and a generation guard so the top-level **Inbox** navigation tab displays a live count badge and the **Inbox** screen displays grouped subfolder batches and newest-first loose photos with **PhotoLightbox** preview, Finder reveal, OS Trash discard, and the opt-in **"Move originals to Trash"** toast.
+
+**Blocked by:** 02 (Managed direct photo import into activities)
+
+**Status:** resolved
+
+- [x] Scanning `<vault>/inbox/` runs directly against disk with no SQLite rows created, preserves relative subfolder grouping context, ignores OS noise/partial downloads/non-images/symlinks, and validates every relative path supplied by the frontend against path traversal (`..`, slashes, backslashes, null bytes, and canonical prefix check).
+- [x] Importing dropped files or folders into the **Inbox** copies and byte-verifies off the UI thread, preserves dropped folder structure, disambiguates filename collisions without overwriting, skips exact BLAKE3 duplicates already in the **Vault** (reporting added, duplicate, and skipped non-image counts), and populates the Rust-side `verified_import_originals` allowlist for the **"Move originals to Trash"** toast.
+- [x] Dropping files or folders anywhere on the app window outside an open activity routes to the **Inbox**, while dropping onto an open activity continues filing directly into that activity.
+- [x] macOS **Dock icon** drops are buffered across cold launches until drained by the frontend once the **Vault** is ready, and emitted live for warm drops, routing through **Inbox** intake.
+- [x] A recursive `notify` watcher on `<vault>/inbox/` ignores access events, debounces bursts (~250 ms) into a single refresh event, and guards callbacks with an `AtomicU64` generation token incremented on start/stop/Vault switch so stale events never leak after changing **Vault**.
+- [x] The top navigation bar includes an **Inbox** tab showing a live count badge whenever untriaged photos exist (hidden when zero), updating automatically when files enter or leave `<vault>/inbox/` via app drop or Finder.
+- [x] The **Inbox** screen renders dropped subfolders as named groups and loose root files newest-first, supports full-size **PhotoLightbox** preview, and lets the teacher discard any **Inbox** photo to OS Trash (via `TrashAdapter`), automatically pruning any emptied subfolder up to (never including) `inbox/`.
+- [x] Rust `cargo test` covers **Inbox** scanning, path-traversal/symlink/noise rejection, collision disambiguation, BLAKE3 duplicate skipping, OS Trash discard with empty-subfolder pruning, watcher generation filtering, and cold-launch Dock drop buffering; Vitest tests cover the top-bar badge, global vs. activity drop routing, **Inbox** grouping/lightbox/discard, and **"Move originals to Trash"** toast; `cargo test`, `npm run check`, and `npm test` pass.

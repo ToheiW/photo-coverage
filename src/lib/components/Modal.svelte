@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let nextModalId = 0;
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
   import {
@@ -21,6 +25,8 @@
     dismissible?: boolean;
   } = $props();
 
+  const titleId = `modal-title-${++nextModalId}`;
+
   const INPUT_SELECTOR = [
     "input:not([disabled]):not([type='hidden'])",
     "select:not([disabled])",
@@ -29,6 +35,7 @@
 
   let sheet = $state<HTMLElement | null>(null);
   let body = $state<HTMLElement | null>(null);
+  let pointerStartedInside = false;
 
   function focusInitial() {
     if (!sheet) return;
@@ -38,12 +45,41 @@
       return;
     }
     const firstInput = body?.querySelector<HTMLElement>(INPUT_SELECTOR);
-    if (firstInput && !firstInput.hasAttribute("hidden") && firstInput.closest("[hidden]") === null) {
+    if (
+      firstInput &&
+      !firstInput.hasAttribute("hidden") &&
+      firstInput.closest("[hidden]") === null
+    ) {
       firstInput.focus();
       return;
     }
     const target = getFocusable(body)[0] ?? getFocusable(sheet)[0] ?? sheet;
     target.focus();
+  }
+
+  function modalPortal(node: HTMLElement) {
+    const inertSiblings: HTMLElement[] = [];
+    for (const child of Array.from(document.body.children)) {
+      if (
+        child instanceof HTMLElement &&
+        child !== node &&
+        !child.hasAttribute("inert") &&
+        child.tagName !== "SCRIPT" &&
+        child.tagName !== "STYLE"
+      ) {
+        child.setAttribute("inert", "");
+        inertSiblings.push(child);
+      }
+    }
+    const portalHandle = portal(node, focusInitial);
+    return {
+      destroy() {
+        for (const child of inertSiblings) {
+          child.removeAttribute("inert");
+        }
+        portalHandle.destroy();
+      },
+    };
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -64,25 +100,37 @@
 <div
   class="backdrop"
   role="presentation"
-  onclick={() => {
-    if (dismissible) onclose();
+  onpointerdown={(event) => {
+    pointerStartedInside = event.target !== event.currentTarget;
   }}
-  use:portal={focusInitial}
+  onclick={(event) => {
+    const startedInside = pointerStartedInside;
+    pointerStartedInside = false;
+    if (dismissible && !startedInside && event.target === event.currentTarget) {
+      onclose();
+    }
+  }}
+  use:modalPortal
 >
   <div
     class="sheet"
     bind:this={sheet}
     role="dialog"
     aria-modal="true"
-    aria-label={title}
+    aria-labelledby={titleId}
     tabindex="-1"
     style={`max-width:${width}px`}
     onclick={(event) => event.stopPropagation()}
   >
     <header>
-      <h2>{title}</h2>
+      <h2 id={titleId}>{title}</h2>
       {#if dismissible}
-        <button class="close" type="button" onclick={onclose} aria-label="Close">
+        <button
+          class="close"
+          type="button"
+          onclick={onclose}
+          aria-label="Close"
+        >
           ✕
         </button>
       {/if}
@@ -142,18 +190,25 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.75rem;
     padding: 1.1rem 1.35rem 0.6rem;
     flex: none;
   }
 
   .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
     border: none;
     background: transparent;
     font-size: 0.95rem;
     color: var(--muted);
     cursor: pointer;
-    padding: 0.3rem;
+    padding: 0.25rem;
     border-radius: 8px;
+    flex: none;
   }
 
   .close:hover {

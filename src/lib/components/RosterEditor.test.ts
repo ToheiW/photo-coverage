@@ -202,4 +202,48 @@ describe("RosterEditor", () => {
       expect(setRoster).toHaveBeenCalledWith(9, []);
     });
   });
+
+  it("shows existing photo counts, warns before removing students with counts, and offers Undo clear", async () => {
+    listStudents.mockResolvedValue([
+      makeStudent(1, "Ada Lovelace", { active: true }),
+      makeStudent(2, "Ben Carter", { active: true }),
+    ]);
+
+    render(RosterEditor, {
+      activityId: 12,
+      roster: [
+        makeRosterEntry(1, "Ada Lovelace", { photoCount: 3 }),
+        makeRosterEntry(2, "Ben Carter", { photoCount: 0 }),
+      ],
+      onclose: vi.fn(),
+      onsaved: vi.fn(),
+    });
+
+    await screen.findByText("Ada Lovelace");
+    expect(screen.getByText("3 photos")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.getByText("0 selected")).toBeTruthy();
+    expect(
+      screen.getByRole("status").textContent,
+    ).toContain("Ada Lovelace (3 photos)");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Undo clear" }));
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("links to Students when no students exist yet", async () => {
+    listStudents.mockResolvedValue([]);
+
+    render(RosterEditor, {
+      activityId: 12,
+      roster: [],
+      onclose: vi.fn(),
+      onsaved: vi.fn(),
+    });
+
+    const link = await screen.findByRole("link", { name: "Go to Students" });
+    expect(link.getAttribute("href")).toBe("/students");
+  });
 });

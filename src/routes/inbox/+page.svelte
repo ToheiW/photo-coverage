@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { replaceState } from "$app/navigation";
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
+    api,
     errorMessage,
     type InboxItem,
     type TriageOutcome,
@@ -11,9 +13,11 @@
   import {
     applySelectionClick,
     pruneSelection,
+    toggleSelectionGroup,
     toggleSelectionKey,
   } from "$lib/photoSelection";
   import { unassigned } from "$lib/unassigned.svelte";
+  import { isTypingTarget } from "$lib/utils";
   import ActivityPickerModal, {
     type PickedActivity,
   } from "$lib/components/ActivityPickerModal.svelte";
@@ -34,11 +38,23 @@
   let activeTab = $state<"inbox" | "unassigned">("inbox");
   let actionError = $state("");
   let notice = $state("");
+  let noticeActivity = $state<PickedActivity | null>(null);
   let lightboxIndex = $state<number | null>(null);
   let selectedPaths = $state<Set<string>>(new Set());
   let anchorPath = $state<string | null>(null);
   let pickerOpen = $state(false);
   let triaging = $state(false);
+  let confirmingBulkTrash = $state(false);
+  let vaultInboxPath = $state<string | null>(null);
+
+  let inboxTabEl = $state<HTMLButtonElement | null>(null);
+  let unassignedTabEl = $state<HTMLButtonElement | null>(null);
+  let unassignedTabRef = $state<UnassignedTab | null>(null);
+  let unassignedSelection = $state({
+    selectedCount: 0,
+    totalCount: 0,
+    busy: false,
+  });
 
   let subfolderGroups = $derived.by<InboxGroup[]>(() => {
     const byFolder = new Map<string, InboxItem[]>();
@@ -116,8 +132,96 @@
     }
   });
 
+  $effect(() => {
+    void selectedCount;
+    confirmingBulkTrash = false;
+  });
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    if (activeTab === "inbox" && selectedCount > 0) {
+      document.documentElement.style.setProperty("--toast-bottom", "5.5rem");
+      return () => {
+        document.documentElement.style.removeProperty("--toast-bottom");
+      };
+    }
+    if (activeTab === "inbox") {
+      document.documentElement.style.removeProperty("--toast-bottom");
+    }
+  });
+
+  function formatPhotoDate(modifiedMs: number): string {
+    if (!Number.isFinite(modifiedMs) || modifiedMs <= 0) return "";
+    return new Date(modifiedMs).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  function setNotice(message: string, activity: PickedActivity | null = null) {
+    notice = message;
+    noticeActivity = activity;
+  }
+
+  function clearNotice() {
+    notice = "";
+    noticeActivity = null;
+  }
+
+  function syncTabUrl(tab: "inbox" | "unassigned") {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (tab === "unassigned") {
+        url.searchParams.set("tab", "unassigned");
+      } else {
+        url.searchParams.delete("tab");
+      }
+      replaceState(`${url.pathname}${url.search}${url.hash}`, {});
+    } catch {
+      // Ignore URL sync failures in test environments without the SvelteKit router.
+    }
+  }
+
+  function selectTab(tab: "inbox" | "unassigned", focusTab = false) {
+    if (tab !== activeTab) {
+      clearSelection();
+      activeTab = tab;
+      syncTabUrl(tab);
+    }
+    if (focusTab) {
+      (tab === "inbox" ? inboxTabEl : unassignedTabEl)?.focus();
+    }
+  }
+
+  function handleTabKeydown(event: KeyboardEvent) {
+    if (
+      event.key === "ArrowRight" ||
+      event.key === "ArrowLeft" ||
+      event.key === "Home" ||
+      event.key === "End"
+    ) {
+      event.preventDefault();
+      if (event.key === "Home") {
+        selectTab("inbox", true);
+      } else if (event.key === "End") {
+        selectTab("unassigned", true);
+      } else {
+        selectTab(activeTab === "inbox" ? "unassigned" : "inbox", true);
+      }
+    }
+  }
+
   function isSelected(relativePath: string): boolean {
     return selectedPaths.has(relativePath);
+  }
+
+  function isGroupSelected(items: readonly InboxItem[]): boolean {
+    return (
+      items.length > 0 &&
+      items.every((item) => selectedPaths.has(item.relativePath))
+    );
   }
 
   function handleTileClick(item: InboxItem, event: MouseEvent) {
@@ -131,6 +235,17 @@
     anchorPath = next.anchor;
   }
 
+  function toggleTileSelection(item: InboxItem) {
+    const next = toggleSelectionKey(
+      selectedPaths,
+      item.relativePath,
+      orderedPaths,
+      anchorPath,
+    );
+    selectedPaths = next.selected;
+    anchorPath = next.anchor;
+  }
+
   function selectAll() {
     selectedPaths = new Set(orderedPaths);
     anchorPath = orderedPaths[0] ?? null;
@@ -139,11 +254,56 @@
   function clearSelection() {
     selectedPaths = new Set();
     anchorPath = null;
+    confirmingBulkTrash = false;
   }
 
-  function selectGroup(group: InboxGroup) {
-    selectedPaths = new Set(group.items.map((item) => item.relativePath));
-    anchorPath = group.items[0]?.relativePath ?? null;
+  function toggleGroup(items: readonly InboxItem[]) {
+    const keys = items.map((item) => item.relativePath);
+    const next = toggleSelectionGroup(selectedPaths, keys);
+    selectedPaths = next.selected;
+    anchorPath = next.anchor;
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (activeTab !== "inbox") return;
+    if (event.defaultPrevented || isTypingTarget(event.target)) return;
+    if (
+      typeof document !== "undefined" &&
+      document.querySelector('[role="dialog"]') !== null
+    ) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && key === "a") {
+      if (orderedPaths.length === 0 || triaging) return;
+      event.preventDefault();
+      selectAll();
+      return;
+    }
+
+    if (event.key === "Escape") {
+      if (confirmingBulkTrash) {
+        event.preventDefault();
+        confirmingBulkTrash = false;
+      } else if (selectedCount > 0 && !triaging) {
+        event.preventDefault();
+        clearSelection();
+      }
+      return;
+    }
+
+    if (
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      key === "a" &&
+      selectedCount > 0 &&
+      !triaging
+    ) {
+      event.preventDefault();
+      pickerOpen = true;
+    }
   }
 
   function openLightbox(item: InboxItem) {
@@ -161,40 +321,91 @@
   function toggleLightboxSelection(lightItem: LightboxItem) {
     const match = orderedItems.find((entry) => entry.path === lightItem.path);
     if (!match) return;
-    const next = toggleSelectionKey(selectedPaths, match.relativePath);
+    const next = toggleSelectionKey(
+      selectedPaths,
+      match.relativePath,
+      orderedPaths,
+      anchorPath,
+    );
     selectedPaths = next.selected;
     anchorPath = next.anchor;
   }
 
+  function handleLightboxAssign(lightItem: LightboxItem) {
+    const match = orderedItems.find((entry) => entry.path === lightItem.path);
+    if (!match) return;
+    selectedPaths = new Set([match.relativePath]);
+    anchorPath = match.relativePath;
+    lightboxIndex = null;
+    pickerOpen = true;
+  }
+
   onMount(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("tab") === "unassigned") {
+          activeTab = "unassigned";
+        }
+      } catch {
+        // Ignore query parsing errors.
+      }
+    }
     void inbox.load();
     void unassigned.load();
+    void (async () => {
+      try {
+        const status = await api.getVaultStatus();
+        if (status.state === "ready") {
+          const base = status.vaultPath.replace(/[\\/]+$/, "");
+          vaultInboxPath = `${base}/inbox`;
+        }
+      } catch {
+        // Optional helper for "Open Inbox folder" button.
+      }
+    })();
   });
 
   async function pickPhotos() {
     actionError = "";
-    const picked = await open({
-      multiple: true,
-      title: "Add photos to Inbox",
-      filters: [
-        {
-          name: "Images",
-          extensions: [
-            "jpg",
-            "jpeg",
-            "png",
-            "heic",
-            "heif",
-            "webp",
-            "bmp",
-            "gif",
-          ],
-        },
-      ],
-    });
+    let picked: string | string[] | null = null;
+    try {
+      picked = await open({
+        multiple: true,
+        title: "Add photos to Inbox",
+        filters: [
+          {
+            name: "Images",
+            extensions: [
+              "jpg",
+              "jpeg",
+              "png",
+              "heic",
+              "heif",
+              "webp",
+              "bmp",
+              "gif",
+            ],
+          },
+        ],
+      });
+    } catch (cause) {
+      actionError = errorMessage(cause);
+      return;
+    }
     const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
     if (paths.length > 0) {
       await inbox.importPaths(paths);
+    }
+  }
+
+  async function openInboxFolder() {
+    if (!vaultInboxPath) return;
+    actionError = "";
+    try {
+      await revealItemInDir(vaultInboxPath);
+    } catch (cause) {
+      actionError = errorMessage(cause);
     }
   }
 
@@ -211,9 +422,11 @@
     if (triaging) return;
     triaging = true;
     actionError = "";
+    clearNotice();
     try {
       const ok = await inbox.trashItems([item.relativePath]);
       if (!ok) return;
+      setNotice(`Moved ${item.fileName} to macOS Trash.`);
       if (lightboxIndex !== null) {
         if (orderedItems.length === 0) {
           lightboxIndex = null;
@@ -239,7 +452,7 @@
     const photoWord = outcome.moved === 1 ? "photo" : "photos";
     const dupWord = outcome.duplicatesSkipped === 1 ? "duplicate" : "duplicates";
     if (outcome.moved > 0 && outcome.duplicatesSkipped > 0) {
-      return `${verb} ${outcome.moved} ${photoWord} ${destination} · ${outcome.duplicatesSkipped} ${dupWord} already in Vault skipped.`;
+      return `${verb} ${outcome.moved} ${photoWord} ${destination} · ${outcome.duplicatesSkipped} ${dupWord} already in Vault left in Inbox.`;
     }
     if (outcome.moved > 0) {
       return `${verb} ${outcome.moved} ${photoWord} ${destination}.`;
@@ -247,7 +460,7 @@
     if (outcome.duplicatesSkipped > 0) {
       const skippedPhotoWord =
         outcome.duplicatesSkipped === 1 ? "photo" : "photos";
-      return `${outcome.duplicatesSkipped} ${skippedPhotoWord} already in Vault (skipped).`;
+      return `${outcome.duplicatesSkipped} ${skippedPhotoWord} already in Vault (left in Inbox).`;
     }
     return "";
   }
@@ -256,18 +469,24 @@
     if (selectedOrderedPaths.length === 0 || triaging) return;
     triaging = true;
     actionError = "";
-    notice = "";
+    clearNotice();
     try {
       const outcome = await inbox.triageToActivity(
         selectedOrderedPaths,
         activity.id,
       );
       if (!outcome) {
-        throw new Error(inbox.error || "Could not assign photos to that activity.");
+        const message =
+          inbox.error || "Could not assign photos to that activity.";
+        inbox.dismissError();
+        throw new Error(message);
       }
       pickerOpen = false;
       clearSelection();
-      notice = formatTriageNotice("Assigned", `to ${activity.name}`, outcome);
+      setNotice(
+        formatTriageNotice("Assigned", `to ${activity.name}`, outcome),
+        outcome.moved > 0 ? activity : null,
+      );
     } finally {
       triaging = false;
     }
@@ -277,30 +496,42 @@
     if (selectedOrderedPaths.length === 0 || triaging) return;
     triaging = true;
     actionError = "";
-    notice = "";
+    clearNotice();
     try {
       const outcome = await inbox.triageToUnassigned(selectedOrderedPaths);
       if (outcome) {
         clearSelection();
         void unassigned.load();
-        notice = formatTriageNotice("Moved", "to Unassigned", outcome);
+        setNotice(formatTriageNotice("Moved", "to Unassigned", outcome));
       }
     } finally {
       triaging = false;
     }
   }
 
+  function requestTrashSelected() {
+    if (selectedOrderedPaths.length === 0 || triaging) return;
+    if (selectedOrderedPaths.length > 1 && !confirmingBulkTrash) {
+      confirmingBulkTrash = true;
+      return;
+    }
+    void trashSelected();
+  }
+
   async function trashSelected() {
     if (selectedOrderedPaths.length === 0 || triaging) return;
     const count = selectedOrderedPaths.length;
     triaging = true;
+    confirmingBulkTrash = false;
     actionError = "";
-    notice = "";
+    clearNotice();
     try {
       const ok = await inbox.trashItems(selectedOrderedPaths);
       if (ok) {
         clearSelection();
-        notice = `Moved ${count} ${count === 1 ? "photo" : "photos"} to Trash.`;
+        setNotice(
+          `Moved ${count} ${count === 1 ? "photo" : "photos"} to macOS Trash.`,
+        );
       }
     } finally {
       triaging = false;
@@ -308,13 +539,15 @@
   }
 </script>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div class="page-head">
   <div>
-    <h1>Inbox</h1>
+    <h1>{activeTab === "inbox" ? "Inbox" : "Unassigned"}</h1>
     <p class="muted">
       {#if activeTab === "inbox"}
         {#if inbox.count === 0}
-          No untriaged photos waiting.
+          No photos waiting to be filed.
         {:else}
           {inbox.count} {inbox.count === 1 ? "photo" : "photos"} waiting to be filed.
         {/if}
@@ -336,16 +569,6 @@
         >
           Select all
         </button>
-        {#if selectedCount > 0}
-          <button
-            type="button"
-            class="btn"
-            disabled={triaging}
-            onclick={clearSelection}
-          >
-            Clear
-          </button>
-        {/if}
       {/if}
       <button
         type="button"
@@ -355,174 +578,307 @@
       >
         {inbox.importing ? "Importing…" : "Add photos…"}
       </button>
+    {:else if unassignedSelection.totalCount > 0}
+      <button
+        type="button"
+        class="btn"
+        disabled={unassignedSelection.busy ||
+          unassignedSelection.selectedCount === unassignedSelection.totalCount}
+        onclick={() => unassignedTabRef?.selectAll()}
+      >
+        Select all
+      </button>
     {/if}
   </div>
 </div>
 
 <div class="view-tabs" role="tablist" aria-label="Inbox views">
   <button
+    bind:this={inboxTabEl}
+    id="tab-inbox"
     type="button"
     role="tab"
     class="view-tab"
     class:active={activeTab === "inbox"}
     aria-selected={activeTab === "inbox"}
-    onclick={() => (activeTab = "inbox")}
+    aria-controls="panel-inbox"
+    tabindex={activeTab === "inbox" ? 0 : -1}
+    onclick={() => selectTab("inbox")}
+    onkeydown={handleTabKeydown}
   >
     <span>Inbox</span>
-    <span class="tab-count">{inbox.count}</span>
+    <span class="tab-count tabular-nums">{inbox.count}</span>
   </button>
   <button
+    bind:this={unassignedTabEl}
+    id="tab-unassigned"
     type="button"
     role="tab"
     class="view-tab"
     class:active={activeTab === "unassigned"}
     aria-selected={activeTab === "unassigned"}
-    onclick={() => (activeTab = "unassigned")}
+    aria-controls="panel-unassigned"
+    tabindex={activeTab === "unassigned" ? 0 : -1}
+    onclick={() => selectTab("unassigned")}
+    onkeydown={handleTabKeydown}
   >
     <span>Unassigned</span>
-    <span class="tab-count">{unassigned.count}</span>
+    <span class="tab-count tabular-nums">{unassigned.count}</span>
   </button>
 </div>
 
 {#if activeTab === "unassigned"}
-  <UnassignedTab />
+  <div id="panel-unassigned" role="tabpanel" aria-labelledby="tab-unassigned">
+    <UnassignedTab
+      bind:this={unassignedTabRef}
+      onopenInbox={() => selectTab("inbox")}
+      onselectionchange={(info) => (unassignedSelection = info)}
+    />
+  </div>
 {:else}
-{#if inbox.error}
-  <p class="banner-error">{inbox.error}</p>
-{/if}
-{#if actionError}
-  <p class="banner-error">{actionError}</p>
-{/if}
-<StatusNotice message={notice} ondismiss={() => (notice = "")} />
+  <div id="panel-inbox" role="tabpanel" aria-labelledby="tab-inbox">
+    {#if inbox.error && orderedItems.length > 0}
+      <div class="banner-error alert-banner" role="alert">
+        <span>{inbox.error}</span>
+        <button
+          type="button"
+          class="error-dismiss"
+          aria-label="Dismiss error"
+          onclick={() => inbox.dismissError()}
+        >
+          ✕
+        </button>
+      </div>
+    {/if}
+    {#if actionError}
+      <div class="banner-error alert-banner" role="alert">
+        <span>{actionError}</span>
+        <button
+          type="button"
+          class="error-dismiss"
+          aria-label="Dismiss error"
+          onclick={() => (actionError = "")}
+        >
+          ✕
+        </button>
+      </div>
+    {/if}
+    <StatusNotice message={notice} ondismiss={clearNotice}>
+      {#snippet actions()}
+        {#if noticeActivity}
+          <a class="btn small" href={`/activities/${noticeActivity.id}`}>
+            Open activity
+          </a>
+        {/if}
+      {/snippet}
+    </StatusNotice>
 
-{#snippet photoTile(item: InboxItem)}
-  <PhotoTile
-    path={item.path}
-    fileName={item.fileName}
-    selected={isSelected(item.relativePath)}
-    disabled={triaging}
-    onselect={(event) => handleTileClick(item, event)}
-    onpreview={() => openLightbox(item)}
-    onreveal={() => void reveal(item)}
-    ontrash={() => void discardItem(item)}
-  />
-{/snippet}
+    {#snippet photoTile(item: InboxItem)}
+      <PhotoTile
+        path={item.path}
+        fileName={item.fileName}
+        meta={formatPhotoDate(item.modifiedMs)}
+        selected={isSelected(item.relativePath)}
+        disabled={triaging}
+        onselect={(event) => handleTileClick(item, event)}
+        ontoggle={() => toggleTileSelection(item)}
+        onpreview={() => openLightbox(item)}
+        onreveal={() => void reveal(item)}
+        ontrash={() => void discardItem(item)}
+      />
+    {/snippet}
 
-{#if inbox.loading}
-  <p class="muted">Scanning Inbox…</p>
-{:else if orderedItems.length === 0}
-  <section class="empty card">
-    <h2>Your Inbox is clear</h2>
-    <p class="muted">
-      Drop photos or folders anywhere onto this window, onto the macOS Dock
-      icon, or directly into your Vault's <code>inbox/</code> folder in Finder.
-    </p>
-  </section>
-{:else}
-  <div class="groups" class:with-triage-bar={selectedCount > 0}>
-    {#each subfolderGroups as group (group.name)}
-      <section class="group" aria-label={group.name}>
-        <div class="group-head">
-          <div class="group-title">
-            <h2>{group.name}</h2>
-            <span class="group-count muted">
-              {group.items.length}
-              {group.items.length === 1 ? "photo" : "photos"}
-            </span>
-          </div>
+    {#if inbox.loading}
+      <p class="muted" role="status">Scanning Inbox…</p>
+    {:else if inbox.error && orderedItems.length === 0}
+      <section class="empty error-state" role="alert">
+        <h2>Couldn't load Inbox</h2>
+        <p class="muted">{inbox.error}</p>
+        <div class="empty-actions">
           <button
             type="button"
-            class="btn group-select-btn"
-            disabled={triaging}
-            onclick={() => selectGroup(group)}
+            class="btn primary"
+            onclick={() => void inbox.load()}
           >
-            Select group
+            Retry
           </button>
         </div>
-        <div class="grid">
-          {#each group.items as item (item.relativePath)}
-            {@render photoTile(item)}
-          {/each}
+      </section>
+    {:else if orderedItems.length === 0}
+      <section class="empty">
+        <h2>Your Inbox is clear</h2>
+        <p class="muted">
+          Drop photos or folders anywhere onto this window, onto the macOS Dock
+          icon, or directly into your Vault's <code>inbox/</code> folder in Finder.
+        </p>
+        <div class="empty-actions">
+          <button
+            type="button"
+            class="btn primary"
+            disabled={inbox.importing}
+            onclick={() => void pickPhotos()}
+          >
+            {inbox.importing ? "Importing…" : "Add photos…"}
+          </button>
+          {#if vaultInboxPath}
+            <button
+              type="button"
+              class="btn"
+              onclick={() => void openInboxFolder()}
+            >
+              Open Inbox folder
+            </button>
+          {/if}
         </div>
       </section>
-    {/each}
-
-    {#if rootItems.length > 0}
-      <section class="group" aria-label="Individual photos">
-        {#if subfolderGroups.length > 0}
-          <div class="group-head">
-            <div class="group-title">
-              <h2>Individual photos</h2>
-              <span class="group-count muted">
-                {rootItems.length}
-                {rootItems.length === 1 ? "photo" : "photos"}
-              </span>
-            </div>
+    {:else}
+      <div class="inbox-shell">
+        {#if selectedCount > 0}
+          <div class="selection-bar-slot">
+            <PhotoSelectionBar
+              count={selectedCount}
+              ariaLabel="Inbox filing actions"
+              disabled={triaging}
+              hint="Shift-click for range · ⌘A all · Esc clear"
+              onclear={clearSelection}
+            >
+              {#if confirmingBulkTrash}
+                <span class="confirm-prompt">
+                  Move {selectedCount} photos to macOS Trash?
+                </span>
+                <button
+                  type="button"
+                  class="btn danger-solid"
+                  disabled={triaging}
+                  onclick={() => void trashSelected()}
+                >
+                  Confirm move to Trash
+                </button>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={triaging}
+                  onclick={() => (confirmingBulkTrash = false)}
+                >
+                  Cancel
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="btn primary"
+                  disabled={triaging}
+                  onclick={() => (pickerOpen = true)}
+                >
+                  Assign to activity…
+                </button>
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={triaging}
+                  onclick={() => void moveSelectedToUnassigned()}
+                >
+                  Move to Unassigned
+                </button>
+                <button
+                  type="button"
+                  class="btn danger"
+                  disabled={triaging}
+                  onclick={requestTrashSelected}
+                >
+                  Move to Trash
+                </button>
+              {/if}
+            </PhotoSelectionBar>
           </div>
         {/if}
-        <div class="grid">
-          {#each rootItems as item (item.relativePath)}
-            {@render photoTile(item)}
+
+        <div class="groups" class:with-triage-bar={selectedCount > 0}>
+          {#each subfolderGroups as group (group.name)}
+            {@const groupAllSelected = isGroupSelected(group.items)}
+            <section class="group" aria-label={group.name}>
+              <div class="group-head">
+                <div class="group-title">
+                  <h2>{group.name}</h2>
+                  <span class="group-count muted tabular-nums">
+                    {group.items.length}
+                    {group.items.length === 1 ? "photo" : "photos"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  class="btn group-select-btn"
+                  aria-pressed={groupAllSelected}
+                  disabled={triaging}
+                  onclick={() => toggleGroup(group.items)}
+                >
+                  {groupAllSelected ? "Deselect group" : "Select group"}
+                </button>
+              </div>
+              <div class="grid">
+                {#each group.items as item (item.relativePath)}
+                  {@render photoTile(item)}
+                {/each}
+              </div>
+            </section>
           {/each}
+
+          {#if rootItems.length > 0}
+            {@const rootAllSelected = isGroupSelected(rootItems)}
+            <section class="group" aria-label="Individual photos">
+              {#if subfolderGroups.length > 0}
+                <div class="group-head">
+                  <div class="group-title">
+                    <h2>Individual photos</h2>
+                    <span class="group-count muted tabular-nums">
+                      {rootItems.length}
+                      {rootItems.length === 1 ? "photo" : "photos"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn group-select-btn"
+                    aria-pressed={rootAllSelected}
+                    disabled={triaging}
+                    onclick={() => toggleGroup(rootItems)}
+                  >
+                    {rootAllSelected ? "Deselect group" : "Select group"}
+                  </button>
+                </div>
+              {/if}
+              <div class="grid">
+                {#each rootItems as item (item.relativePath)}
+                  {@render photoTile(item)}
+                {/each}
+              </div>
+            </section>
+          {/if}
         </div>
-      </section>
+      </div>
+    {/if}
+
+    {#if pickerOpen}
+      <ActivityPickerModal
+        title="Assign to activity"
+        subtitle={`Filing ${selectedCount} ${selectedCount === 1 ? "photo" : "photos"} from Inbox`}
+        onselect={assignSelectedToActivity}
+        onclose={() => (pickerOpen = false)}
+      />
+    {/if}
+
+    {#if lightboxIndex !== null && lightboxItems.length > 0}
+      <PhotoLightbox
+        items={lightboxItems}
+        initialIndex={lightboxIndex}
+        busy={triaging}
+        isSelected={isLightboxItemSelected}
+        ontoggleSelect={toggleLightboxSelection}
+        actionLabel="Assign to activity…"
+        onaction={handleLightboxAssign}
+        onclose={() => (lightboxIndex = null)}
+        ontrash={handleLightboxTrash}
+      />
     {/if}
   </div>
-{/if}
-
-{#if selectedCount > 0}
-  <PhotoSelectionBar
-    count={selectedCount}
-    ariaLabel="Inbox triage actions"
-    disabled={triaging}
-    onclear={clearSelection}
-  >
-    <button
-      type="button"
-      class="btn primary"
-      disabled={triaging}
-      onclick={() => (pickerOpen = true)}
-    >
-      Assign to activity…
-    </button>
-    <button
-      type="button"
-      class="btn"
-      disabled={triaging}
-      onclick={() => void moveSelectedToUnassigned()}
-    >
-      Move to Unassigned
-    </button>
-    <button
-      type="button"
-      class="btn danger"
-      disabled={triaging}
-      onclick={() => void trashSelected()}
-    >
-      Move to Trash
-    </button>
-  </PhotoSelectionBar>
-{/if}
-
-{#if pickerOpen}
-  <ActivityPickerModal
-    title="Assign to activity"
-    subtitle={`Filing ${selectedCount} ${selectedCount === 1 ? "photo" : "photos"} from Inbox`}
-    onselect={assignSelectedToActivity}
-    onclose={() => (pickerOpen = false)}
-  />
-{/if}
-
-{#if lightboxIndex !== null && lightboxItems.length > 0}
-  <PhotoLightbox
-    items={lightboxItems}
-    initialIndex={lightboxIndex}
-    isSelected={isLightboxItemSelected}
-    ontoggleSelect={toggleLightboxSelection}
-    onclose={() => (lightboxIndex = null)}
-    ontrash={handleLightboxTrash}
-  />
-{/if}
 {/if}
 
 <style>
@@ -606,14 +962,39 @@
     gap: 0.5rem;
   }
 
-  .empty {
-    padding: 2.5rem 2rem;
-    text-align: center;
+  .alert-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin: 0 0 0.75rem;
+  }
+
+  .error-dismiss {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    min-height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+    opacity: 0.8;
+  }
+
+  .error-dismiss:hover {
+    opacity: 1;
+    background: rgba(171, 67, 43, 0.12);
   }
 
   .empty h2 {
     margin: 0 0 0.5rem;
     font-size: 1.1rem;
+    color: var(--ink);
   }
 
   .empty p {
@@ -622,14 +1003,42 @@
     font-size: 0.92rem;
   }
 
+  .empty-actions {
+    margin-top: 1.1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+
+  .inbox-shell {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .selection-bar-slot {
+    order: 2;
+    position: sticky;
+    bottom: 1rem;
+    z-index: 25;
+  }
+
   .groups {
+    order: 1;
     display: flex;
     flex-direction: column;
     gap: 1.75rem;
   }
 
   .groups.with-triage-bar {
-    padding-bottom: 5rem;
+    padding-bottom: 1rem;
+  }
+
+  .confirm-prompt {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--danger);
   }
 
   .group-head {
@@ -644,18 +1053,23 @@
     display: flex;
     align-items: baseline;
     gap: 0.6rem;
+    min-width: 0;
   }
 
   .group-head h2 {
     margin: 0;
     font-size: 1rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .group-count {
+    flex: none;
     font-size: 0.84rem;
   }
 
   .group-select-btn {
+    flex: none;
     padding: 0.28rem 0.65rem;
     font-size: 0.8rem;
   }
@@ -664,14 +1078,5 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
     gap: 0.9rem;
-  }
-
-  .btn.danger {
-    color: var(--danger);
-    border-color: rgba(171, 67, 43, 0.32);
-  }
-
-  .btn.danger:hover:not(:disabled) {
-    background: rgba(171, 67, 43, 0.08);
   }
 </style>

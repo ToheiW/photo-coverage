@@ -1,5 +1,6 @@
 <script lang="ts">
   import Modal from "./Modal.svelte";
+  import { isTypingTarget } from "$lib/utils";
 
   let { onclose }: { onclose: () => void } = $props();
 
@@ -7,36 +8,87 @@
     {
       title: "Navigation",
       items: [
-        { keys: ["⌘1", "⌘5"], separator: "–", label: "Switch between Activities, Inbox, Students, Reports, and Backups" },
-        { keys: ["?"], label: "Open Keyboard shortcuts" },
+        {
+          keys: ["⌘1", "⌘5"],
+          separator: "–",
+          label:
+            "Switch between Activities, Inbox, Students, Reports, and Backups & Vault",
+        },
+        { keys: ["?"], label: "Toggle Keyboard shortcuts" },
+        { keys: ["Esc"], label: "Close modal, menu, or lightbox" },
       ],
     },
     {
       title: "Search & creation",
       items: [
-        { keys: ["⌘F"], label: "Focus search on Activities, Students, and Reports" },
+        {
+          keys: ["⌘F"],
+          label: "Focus search on Activities, Students, and Reports",
+        },
         { keys: ["⌘N"], label: "New activity or student" },
+      ],
+    },
+    {
+      title: "Inbox & Unassigned",
+      items: [
+        { keys: ["⌘A"], label: "Select all" },
+        { keys: ["A"], label: "Assign to activity" },
+        { keys: ["Esc"], label: "Clear selection" },
       ],
     },
     {
       title: "Roster & Review queue",
       items: [
-        { keys: ["M"], label: "Toggle \"Only missing\" on an activity's Roster" },
-        { keys: ["1–3"], label: "Accept candidate 1–3 in the Queue tray" },
+        {
+          keys: ["M"],
+          label: 'Toggle "Only missing" on an activity\'s Roster',
+        },
+        {
+          keys: ["1", "3"],
+          separator: "–",
+          label: "Accept candidate 1–3 in the Review queue",
+        },
       ],
+    },
+    {
+      title: "Reports",
+      items: [{ keys: ["I"], label: "Inspect photo" }],
+    },
+    {
+      title: "Student detail",
+      items: [{ keys: ["E"], label: "Edit student" }],
     },
     {
       title: "Photo lightbox",
       items: [
         { keys: ["←", "→"], separator: "/", label: "Previous or next photo" },
-        { keys: ["Space", "Enter"], separator: "/", label: "Toggle selection in Inbox, Unassigned, Reports, or Sort" },
-        { keys: ["Esc"], label: "Close lightbox" },
+        {
+          keys: ["Space", "Enter"],
+          separator: "/",
+          label:
+            "Toggle selection in Inbox, Unassigned, Reports, Activity photos, or Photo sort",
+        },
       ],
     },
   ];
+
+  function handleWindowKeyDown(event: KeyboardEvent) {
+    if (
+      event.key === "?" &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !isTypingTarget(event.target)
+    ) {
+      event.preventDefault();
+      onclose();
+    }
+  }
 </script>
 
-<Modal title="Keyboard shortcuts" {onclose} width={500}>
+<svelte:window onkeydown={handleWindowKeyDown} />
+
+<Modal title="Keyboard shortcuts" {onclose} width={520}>
   <div class="groups">
     {#each sections as section (section.title)}
       <section class="group">
@@ -59,6 +111,12 @@
       </section>
     {/each}
   </div>
+
+  <footer class="guide-footer">
+    <p><strong>Vault:</strong> Your records and managed photos stay together in one folder on your Mac.</p>
+    <p><strong>Inbox:</strong> Drop photos onto the window or Dock icon anytime to file later.</p>
+    <p><strong>Reports:</strong> Pick two activities from different Categories (2–3 photos each) per student.</p>
+  </footer>
 </Modal>
 
 <style>
@@ -117,12 +175,33 @@
     min-width: 1.5rem;
     padding: 0.12rem 0.4rem;
     border-radius: 6px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--border-control);
     background: var(--surface-2);
     box-shadow: 0 1px 0 var(--line);
     font-family: inherit;
     font-size: 0.76rem;
     font-weight: 600;
     color: var(--ink);
+  }
+
+  .guide-footer {
+    margin-top: 1.15rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+
+  .guide-footer p {
+    margin: 0;
+    line-height: 1.45;
+  }
+
+  .guide-footer strong {
+    color: var(--ink);
+    font-weight: 600;
   }
 </style>

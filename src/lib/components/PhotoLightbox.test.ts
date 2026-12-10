@@ -266,4 +266,141 @@ describe("PhotoLightbox", () => {
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
   });
+
+  it("shows plain-language Vault missing copy on image error, surfaces external errors/subtitle/actions, and disables actions when busy", async () => {
+    const onaction = vi.fn();
+    const ontrash = vi.fn();
+    const { rerender } = render(PhotoLightbox, {
+      items: makeItems(),
+      initialIndex: 0,
+      onclose: vi.fn(),
+      subtitle: "Maya Lin · Science Fair (2 selected)",
+      error: "A report can only include two activities.",
+      actionLabel: "Assign to activity…",
+      onaction,
+      ontrash,
+      busy: false,
+    });
+
+    expect(
+      screen.getByText("Maya Lin · Science Fair (2 selected)"),
+    ).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "A report can only include two activities.",
+    );
+
+    const assignBtn = screen.getByRole("button", {
+      name: "Assign to activity…",
+    }) as HTMLButtonElement;
+    await fireEvent.click(assignBtn);
+    expect(onaction).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }));
+
+    // Trigger onerror on the img to verify broken-image recovery
+    const img = screen.getByRole("img", { name: "one.jpg" });
+    await fireEvent.error(img);
+    expect(screen.getByText("Missing from Vault")).toBeTruthy();
+    expect(
+      screen.getByText(/This photo file is no longer in your Vault\./),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Reveal in Finder",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // Busy disables action and trash buttons
+    await rerender({
+      items: makeItems(),
+      initialIndex: 0,
+      onclose: vi.fn(),
+      actionLabel: "Assign to activity…",
+      onaction,
+      ontrash,
+      busy: true,
+    });
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Assign to activity…",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Move to Trash",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("announces navigation and copy events in a polite live region", async () => {
+    mocks.copyPhotoToClipboard.mockResolvedValue(undefined);
+    render(PhotoLightbox, {
+      items: makeItems(),
+      initialIndex: 0,
+      onclose: vi.fn(),
+    });
+
+    await fireEvent.keyDown(window, { key: "ArrowRight" });
+    const live = document.querySelector(
+      '.sr-only[aria-live="polite"]',
+    ) as HTMLElement | null;
+    expect(live?.textContent?.trim()).toBe("Photo 2 of 3: two.jpg");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(live?.textContent?.trim()).toBe("Copied two.jpg to clipboard.");
+  });
+
+  it("does not close when a pointer drag starts inside the lightbox and releases on the backdrop", async () => {
+    const onclose = vi.fn();
+    render(PhotoLightbox, {
+      items: makeItems(),
+      initialIndex: 0,
+      onclose,
+    });
+
+    const backdrop = screen.getByRole("presentation");
+    const dialog = screen.getByRole("dialog");
+
+    // Drag starting inside the dialog and releasing on the backdrop should not dismiss.
+    await fireEvent.pointerDown(dialog);
+    await fireEvent.click(backdrop);
+    expect(onclose).not.toHaveBeenCalled();
+
+    // A clean click starting on the backdrop itself still closes.
+    await fireEvent.pointerDown(backdrop);
+    await fireEvent.click(backdrop);
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks sibling elements inert while open and restores them on unmount", () => {
+    const appShell = document.createElement("div");
+    appShell.textContent = "App shell";
+    const alreadyInert = document.createElement("div");
+    alreadyInert.setAttribute("inert", "");
+    document.body.append(appShell, alreadyInert);
+
+    try {
+      const { unmount } = render(PhotoLightbox, {
+        items: makeItems(),
+        initialIndex: 0,
+        onclose: vi.fn(),
+      });
+
+      const backdrop = screen.getByRole("presentation");
+      expect(backdrop.hasAttribute("inert")).toBe(false);
+      expect(appShell.hasAttribute("inert")).toBe(true);
+      expect(alreadyInert.hasAttribute("inert")).toBe(true);
+
+      unmount();
+      expect(appShell.hasAttribute("inert")).toBe(false);
+      expect(alreadyInert.hasAttribute("inert")).toBe(true);
+    } finally {
+      appShell.remove();
+      alreadyInert.remove();
+    }
+  });
 });

@@ -126,7 +126,9 @@ describe("ActivityPickerModal", () => {
     });
 
     expect(await screen.findByText("Field Trip")).toBeTruthy();
+    expect(screen.getByText("8 of 12 photographed")).toBeTruthy();
     expect(screen.getByText("Watercolour Painting")).toBeTruthy();
+    expect(screen.getByText("12 of 12 photographed")).toBeTruthy();
     expect(screen.queryByText("Harvest Fair")).toBeNull();
     expect(mocks.listActivities).toHaveBeenCalledWith(1);
 
@@ -158,14 +160,104 @@ describe("ActivityPickerModal", () => {
     expect(await screen.findByText("Watercolour Painting")).toBeTruthy();
     expect(screen.queryByText("Field Trip")).toBeNull();
 
-    const toggle = screen.getByRole("checkbox", { name: /Show all semesters/i });
-    await fireEvent.click(toggle);
+    const scopeGroup = screen.getByRole("group", { name: "Semester scope" });
+    const allBtn = within(scopeGroup).getByRole("button", {
+      name: "All semesters",
+    });
+    expect(allBtn.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(allBtn);
 
     expect(await screen.findByText("Harvest Fair")).toBeTruthy();
+    expect(allBtn.getAttribute("aria-pressed")).toBe("true");
     expect(mocks.listActivities).toHaveBeenLastCalledWith(null);
 
     await fireEvent.click(screen.getByRole("button", { name: /Harvest Fair/ }));
     expect(onselect).toHaveBeenCalledWith({ id: 20, name: "Harvest Fair" });
+  });
+
+  it("supports ArrowDown, ArrowUp, and Enter keyboard navigation from search input", async () => {
+    const onselect = vi.fn();
+    render(ActivityPickerModal, {
+      props: {
+        onselect,
+        onclose: vi.fn(),
+      },
+    });
+
+    await screen.findByText("Field Trip");
+    const search = screen.getByRole("searchbox", { name: "Search activities" });
+
+    // Move down to the second item (Watercolour Painting) and press Enter.
+    await fireEvent.keyDown(search, { key: "ArrowDown" });
+    await fireEvent.keyDown(search, { key: "Enter" });
+
+    expect(onselect).toHaveBeenCalledWith({
+      id: 11,
+      name: "Watercolour Painting",
+    });
+  });
+
+  it("shows row-level Assigning… indicator while onselect is in flight, blocks dismissal, and renders dismissible alert on error", async () => {
+    let rejectSelect!: (err: Error) => void;
+    const onselect = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSelect = reject;
+        }),
+    );
+    const onclose = vi.fn();
+
+    render(ActivityPickerModal, {
+      props: {
+        onselect,
+        onclose,
+      },
+    });
+
+    const search = screen.getByRole("searchbox", { name: "Search activities" });
+    expect(search.getAttribute("aria-activedescendant")).toBeNull();
+
+    const row = (await screen.findByRole("button", {
+      name: /Field Trip/,
+    })) as HTMLButtonElement;
+    await fireEvent.click(row);
+
+    expect(row.disabled).toBe(true);
+    expect(within(row).getByText("Assigning…")).toBeTruthy();
+
+    // Modal cannot be dismissed via Escape while submitting.
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(onclose).not.toHaveBeenCalled();
+
+    rejectSelect(new Error("Could not file photos"));
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("Could not file photos")).toBeTruthy();
+
+    await fireEvent.click(
+      within(alert).getByRole("button", { name: "Dismiss error" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers inline Show all semesters and + New activity buttons when the current semester is empty", async () => {
+    mocks.listActivities.mockImplementation(async (semesterId) =>
+      semesterId === 1 ? [] : autumnActivities,
+    );
+
+    render(ActivityPickerModal, {
+      props: {
+        onselect: vi.fn(),
+        onclose: vi.fn(),
+      },
+    });
+
+    expect(
+      await screen.findByText("No activities in Spring 2026 yet."),
+    ).toBeTruthy();
+    const showAll = screen.getByRole("button", { name: "Show all semesters" });
+    await fireEvent.click(showAll);
+
+    expect(await screen.findByText("Harvest Fair")).toBeTruthy();
   });
 
   it("supports inline '+ New activity…' creation and immediately selects the created activity", async () => {

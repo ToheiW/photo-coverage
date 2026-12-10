@@ -1,4 +1,5 @@
 ﻿<script lang="ts">
+  import { onDestroy } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import {
@@ -7,7 +8,15 @@
     type Photo,
     type RosterEntry,
   } from "$lib/api";
+  import {
+    pruneSelection,
+    selectRange,
+    toggleSelectionGroup,
+    toggleSelectionKey,
+    type SelectionState,
+  } from "$lib/photoSelection";
   import PhotoLightbox, { type LightboxItem } from "./PhotoLightbox.svelte";
+  import PhotoSelectionBar from "./PhotoSelectionBar.svelte";
   import PhotoThumb from "./PhotoThumb.svelte";
   import StatusNotice from "./StatusNotice.svelte";
   import Tooltip from "./Tooltip.svelte";
@@ -15,14 +24,21 @@
 
   let { photos, roster }: { photos: Photo[]; roster: RosterEntry[] } = $props();
 
-  let selected = $state<number[]>([]);
+  let selection = $state<SelectionState<number>>({
+    selected: new Set(),
+    anchor: null,
+  });
+  let shiftHeld = false;
   let exporting = $state(false);
   let notice = $state("");
   let lastExportFolder = $state<string | null>(null);
   let error = $state("");
   let lightbox = $state<{ groupKey: string; index: number } | null>(null);
 
+  let selectedIds = $derived([...selection.selected]);
+
   let groups = $derived.by(() => {
+    const rosterIds = new Set(roster.map((entry) => entry.studentId));
     const tagged = roster
       .map((entry) => ({
         key: `student-${entry.studentId}`,
@@ -32,6 +48,18 @@
         ),
       }))
       .filter((group) => group.photos.length > 0);
+
+    const offRoster = photos.filter((photo) => {
+      const ids = taggedStudentIds(photo);
+      return ids.length > 0 && ids.every((id) => !rosterIds.has(id));
+    });
+    if (offRoster.length > 0) {
+      tagged.push({
+        key: "off-roster",
+        name: "Off-roster",
+        photos: offRoster,
+      });
+    }
 
     const untagged = photos.filter(
       (photo) => taggedStudentIds(photo).length === 0,
@@ -44,9 +72,20 @@
 
   $effect(() => {
     const available = new Set(photos.map((photo) => photo.id));
-    if (selected.some((id) => !available.has(id))) {
-      selected = selected.filter((id) => available.has(id));
+    const pruned = pruneSelection(selection, available);
+    if (pruned) selection = pruned;
+  });
+
+  $effect(() => {
+    if (selectedIds.length > 0) {
+      document.documentElement.style.setProperty("--toast-bottom", "5.5rem");
+    } else {
+      document.documentElement.style.removeProperty("--toast-bottom");
     }
+  });
+
+  onDestroy(() => {
+    document.documentElement.style.removeProperty("--toast-bottom");
   });
 
   let lightboxItems = $derived.by<LightboxItem[]>(() => {
@@ -67,45 +106,44 @@
     lightbox = { groupKey, index };
   }
 
-  function onThumbKeydown(
-    event: KeyboardEvent,
-    groupKey: string,
-    index: number,
-  ) {
-    if (event.key === " ") {
-      event.preventDefault();
-      openLightbox(groupKey, index);
-    }
-  }
-
   function isSelected(id: number): boolean {
-    return selected.includes(id);
+    return selection.selected.has(id);
   }
 
-  function toggle(id: number) {
-    selected = isSelected(id)
-      ? selected.filter((value) => value !== id)
-      : [...selected, id];
+  function toggle(id: number, groupPhotos?: Photo[]) {
+    if (shiftHeld && groupPhotos && selection.anchor !== null) {
+      const ordered = groupPhotos.map((photo) => photo.id);
+      if (ordered.includes(selection.anchor)) {
+        selection = selectRange(ordered, selection, id, true);
+        shiftHeld = false;
+        return;
+      }
+    }
+    shiftHeld = false;
+    selection = toggleSelectionKey(
+      selection.selected,
+      id,
+      groupPhotos?.map((photo) => photo.id),
+      selection.anchor,
+    );
   }
 
   function allSelected(groupPhotos: Photo[]): boolean {
     return (
       groupPhotos.length > 0 &&
-      groupPhotos.every((photo) => selected.includes(photo.id))
+      groupPhotos.every((photo) => selection.selected.has(photo.id))
     );
   }
 
   function toggleGroup(groupPhotos: Photo[]) {
-    if (allSelected(groupPhotos)) {
-      const groupIds = new Set(groupPhotos.map((photo) => photo.id));
-      selected = selected.filter((id) => !groupIds.has(id));
-    } else {
-      const next = new Set(selected);
-      for (const photo of groupPhotos) {
-        next.add(photo.id);
-      }
-      selected = [...next];
-    }
+    selection = toggleSelectionGroup(
+      selection.selected,
+      groupPhotos.map((photo) => photo.id),
+    );
+  }
+
+  function clearSelection() {
+    selection = { selected: new Set(), anchor: null };
   }
 
   function dismissNotice() {
@@ -124,12 +162,19 @@
   }
 
   async function exportSelected() {
-    if (selected.length === 0) return;
-    const folder = await open({
-      directory: true,
-      multiple: false,
-      title: "Choose a folder for the selected photos",
-    });
+    if (selectedIds.length === 0) return;
+    error = "";
+    let folder: string | string[] | null;
+    try {
+      folder = await open({
+        directory: true,
+        multiple: false,
+        title: "Choose a folder for the selected photos",
+      });
+    } catch (cause) {
+      error = errorMessage(cause);
+      return;
+    }
     if (typeof folder !== "string") return;
 
     exporting = true;
@@ -137,7 +182,7 @@
     lastExportFolder = null;
     error = "";
     try {
-      const result = await api.exportPhotos(selected, folder);
+      const result = await api.exportPhotos(selectedIds, folder);
       const count = result.copied === 1 ? "1 photo" : `${result.copied} photos`;
       notice = `Exported ${count} to the chosen folder.`;
       if (result.missing.length > 0) {
@@ -146,7 +191,7 @@
         }: ${result.missing.join(", ")}.`;
       }
       lastExportFolder = folder;
-      selected = [];
+      clearSelection();
     } catch (cause) {
       error = errorMessage(cause);
     } finally {
@@ -161,7 +206,17 @@
   </div>
 {:else}
   {#if error}
-    <p class="banner-error">{error}</p>
+    <div class="banner-error alert-row" role="alert">
+      <span>{error}</span>
+      <button
+        type="button"
+        class="alert-dismiss"
+        aria-label="Dismiss error"
+        onclick={() => (error = "")}
+      >
+        ✕
+      </button>
+    </div>
   {/if}
   <StatusNotice message={notice} ondismiss={dismissNotice}>
     {#snippet actions()}
@@ -183,7 +238,7 @@
         <header class="group-head">
           <div class="group-title">
             <h3 id={`sort-group-${group.key}`}>{group.name}</h3>
-            <span class="group-count">
+            <span class="group-count tabular-nums">
               {group.photos.length}
               {group.photos.length === 1 ? "photo" : "photos"}
             </span>
@@ -191,6 +246,9 @@
           <button
             type="button"
             class="btn ghost small"
+            aria-label={allSelected(group.photos)
+              ? `Clear ${group.name} selection`
+              : `Select all for ${group.name}`}
             onclick={() => toggleGroup(group.photos)}
           >
             {allSelected(group.photos) ? "Clear" : "Select all"}
@@ -199,12 +257,19 @@
         <div class="grid">
           {#each group.photos as photo, photoIndex (photo.id)}
             <figure class="tile" class:selected={isSelected(photo.id)}>
-              <div class="image-wrap">
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <div
+                class="image-wrap"
+                onmousedown={(event) => {
+                  shiftHeld = event.shiftKey;
+                }}
+                ondblclick={() => openLightbox(group.key, photoIndex)}
+              >
                 <PhotoThumb
                   {photo}
-                  onclick={() => toggle(photo.id)}
-                  onkeydown={(event) =>
-                    onThumbKeydown(event, group.key, photoIndex)}
+                  ariaLabel={photo.fileName}
+                  ariaPressed={isSelected(photo.id)}
+                  onclick={() => toggle(photo.id, group.photos)}
                 />
                 <span class="check" aria-hidden="true">✓</span>
                 <button
@@ -241,40 +306,31 @@
     {/each}
   </div>
 
-  <div class="export-bar">
-    <span class="muted">
-      {#if selected.length === 0}
-        Click photos to select them.
-      {:else}
-        {selected.length}
-        {selected.length === 1 ? "photo" : "photos"} selected
-      {/if}
-    </span>
-    <div class="export-actions">
-      {#if selected.length === 0}
-        <Tooltip text="Select at least one photo before exporting." focusable>
-          <button type="button" class="btn primary" disabled>Export selected</button>
-        </Tooltip>
-      {:else}
-        <button
-          type="button"
-          class="btn ghost"
-          disabled={exporting}
-          onclick={() => (selected = [])}
-        >
-          Clear
-        </button>
-        <button
-          type="button"
-          class="btn primary"
-          disabled={exporting}
-          onclick={exportSelected}
-        >
-          {exporting ? "Exporting…" : `Export ${selected.length} selected`}
-        </button>
-      {/if}
+  {#if selectedIds.length > 0}
+    <PhotoSelectionBar
+      count={selectedIds.length}
+      ariaLabel="Export selected photos"
+      disabled={exporting}
+      hint="Shift-click to select a range"
+      onclear={clearSelection}
+    >
+      <button
+        type="button"
+        class="btn primary"
+        disabled={exporting}
+        onclick={exportSelected}
+      >
+        {exporting ? "Exporting…" : `Export ${selectedIds.length} selected`}
+      </button>
+    </PhotoSelectionBar>
+  {:else}
+    <div class="export-bar" role="toolbar" aria-label="Export selected photos">
+      <span class="muted">Click photos to select them.</span>
+      <Tooltip text="Select at least one photo before exporting." focusable>
+        <button type="button" class="btn primary" disabled>Export selected</button>
+      </Tooltip>
     </div>
-  </div>
+  {/if}
 {/if}
 
 {#if lightbox && lightboxItems.length > 0}
@@ -288,6 +344,31 @@
 {/if}
 
 <style>
+  .alert-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .alert-dismiss {
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 6px;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .alert-dismiss:hover {
+    background: rgba(28, 31, 26, 0.08);
+  }
+
   .groups {
     display: flex;
     flex-direction: column;
@@ -314,14 +395,14 @@
   }
 
   .group-count {
-    font-size: 0.75rem;
+    font-size: 0.76rem;
     font-weight: 600;
     color: var(--muted);
   }
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(134px, 1fr));
     gap: 0.7rem;
   }
 
@@ -330,8 +411,6 @@
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 10px;
-    overflow: hidden;
-    cursor: pointer;
     transition:
       transform var(--motion) var(--ease),
       border-color var(--motion-fast) var(--ease),
@@ -353,6 +432,8 @@
   .image-wrap {
     position: relative;
     aspect-ratio: 4 / 3;
+    border-radius: 10px 10px 0 0;
+    overflow: hidden;
   }
 
   .check {
@@ -365,8 +446,8 @@
     width: 1.35rem;
     height: 1.35rem;
     border-radius: 50%;
-    border: 1px solid var(--line);
-    background: rgba(255, 253, 248, 0.88);
+    border: 1.5px solid var(--border-control);
+    background: rgba(255, 253, 248, 0.9);
     color: transparent;
     font-size: 0.78rem;
     font-weight: 700;
@@ -387,12 +468,12 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 1.5rem;
-    height: 1.5rem;
+    width: 1.75rem;
+    height: 1.75rem;
     padding: 0;
     border: 1px solid rgba(255, 255, 255, 0.25);
     border-radius: 6px;
-    background: rgba(28, 31, 26, 0.72);
+    background: rgba(28, 31, 26, 0.76);
     color: #fff;
     cursor: pointer;
     opacity: 0;
@@ -406,7 +487,12 @@
   }
 
   .zoom-btn:hover {
-    background: rgba(28, 31, 26, 0.9);
+    background: rgba(28, 31, 26, 0.92);
+  }
+
+  .zoom-btn:focus-visible {
+    outline: 2px solid #8ee0c6;
+    outline-offset: -2px;
   }
 
   @media (hover: none) {
@@ -429,7 +515,7 @@
 
   figcaption {
     padding: 0.3rem 0.4rem;
-    font-size: 0.68rem;
+    font-size: 0.72rem;
     color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
@@ -438,23 +524,19 @@
 
   .export-bar {
     position: sticky;
-    bottom: 0.75rem;
+    bottom: 1rem;
+    z-index: 25;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
     margin-top: 1.25rem;
     padding: 0.7rem 0.9rem;
-    background: var(--surface);
+    background: rgba(255, 253, 249, 0.96);
+    backdrop-filter: blur(10px);
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: 14px;
     box-shadow: var(--shadow);
-  }
-
-  .export-actions {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
   }
 
   .pile-empty {

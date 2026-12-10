@@ -107,4 +107,38 @@ describe("Modal", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("wires aria-labelledby to the dialog heading and marks background siblings inert while open", async () => {
+    const { container } = render(ModalFixture, { initialOpen: false });
+    const trigger = screen.getByRole("button", { name: "Open modal" });
+
+    expect(container.hasAttribute("inert")).toBe(false);
+
+    await fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Test dialog" });
+    const heading = screen.getByRole("heading", { name: "Test dialog" });
+    expect(dialog.getAttribute("aria-labelledby")).toBe(heading.id);
+    expect(container.hasAttribute("inert")).toBe(true);
+
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(container.hasAttribute("inert")).toBe(false);
+  });
+
+  it("does not dismiss when a pointer drag starts inside the sheet and releases on the backdrop", async () => {
+    const onclose = vi.fn();
+    render(ModalFixture, { onclose });
+
+    const input = screen.getByPlaceholderText("Semester name");
+    const backdrop = screen.getByRole("presentation");
+
+    await fireEvent.pointerDown(input);
+    await fireEvent.click(backdrop);
+
+    expect(onclose).not.toHaveBeenCalled();
+
+    // A subsequent click starting on the backdrop still dismisses.
+    await fireEvent.pointerDown(backdrop);
+    await fireEvent.click(backdrop);
+    expect(onclose).toHaveBeenCalledTimes(1);
+  });
 });

@@ -48,11 +48,27 @@ export function todayIso(): string {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
+const graphemeSegmenter =
+  typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+    : null;
+
+function firstGrapheme(text: string): string {
+  if (!text) return "";
+  if (graphemeSegmenter) {
+    for (const { segment } of graphemeSegmenter.segment(text)) {
+      return segment;
+    }
+  }
+  return Array.from(text)[0] ?? "";
+}
+
 export function initials(name: string): string {
   return name
     .trim()
     .split(/\s+/)
-    .map((part) => part[0]?.toUpperCase() ?? "")
+    .filter(Boolean)
+    .map((part) => firstGrapheme(part).toLocaleUpperCase())
     .slice(0, 2)
     .join("");
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import Modal from "./Modal.svelte";
   import Tooltip from "./Tooltip.svelte";
   import { api, errorMessage, type Semester } from "$lib/api";
@@ -12,13 +13,17 @@
   let endDate = $state("");
   let saving = $state(false);
   let deleting = $state(false);
-  let error = $state("");
+  let confirmingDelete = $state(false);
+  let formError = $state("");
+  let migrationError = $state("");
   let menu = $state<HTMLElement | null>(null);
+  let popover = $state<HTMLElement | null>(null);
   let trigger = $state<HTMLButtonElement | null>(null);
 
   let migrationName = $state(defaultSemesterName());
 
   const migrationOpen = $derived(semesters.orphanCount > 0);
+  const formBusy = $derived(saving || deleting);
 
   function defaultSemesterName(): string {
     const today = new Date();
@@ -27,13 +32,29 @@
     return `${season} ${today.getFullYear()}`;
   }
 
-  function toggle() {
+  function optionButtons(): HTMLButtonElement[] {
+    if (!popover) return [];
+    return Array.from(
+      popover.querySelectorAll<HTMLButtonElement>("[data-semester-option]"),
+    );
+  }
+
+  async function toggle() {
     open = !open;
+    if (open) {
+      await tick();
+      const options = optionButtons();
+      const selected = options.find(
+        (btn) => btn.getAttribute("aria-current") === "true",
+      );
+      (selected ?? options[0] ?? popover)?.focus();
+    }
   }
 
   async function choose(id: number | null) {
     open = false;
     await semesters.select(id);
+    trigger?.focus();
   }
 
   function openNew() {
@@ -42,7 +63,8 @@
     name = "";
     startDate = "";
     endDate = "";
-    error = "";
+    formError = "";
+    confirmingDelete = false;
     formOpen = true;
   }
 
@@ -52,18 +74,23 @@
     name = semester.name;
     startDate = semester.startDate ?? "";
     endDate = semester.endDate ?? "";
-    error = "";
+    formError = "";
+    confirmingDelete = false;
     formOpen = true;
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!name.trim()) {
-      error = "Give the semester a name.";
+      formError = "Give the semester a name.";
+      return;
+    }
+    if (startDate && endDate && endDate < startDate) {
+      formError = "End date must be on or after the start date.";
       return;
     }
     saving = true;
-    error = "";
+    formError = "";
     try {
       if (editing) {
         await api.updateSemester(
@@ -85,22 +112,23 @@
         formOpen = false;
       }
     } catch (cause) {
-      error = errorMessage(cause);
+      formError = errorMessage(cause);
     } finally {
       saving = false;
     }
   }
 
   async function remove() {
-    if (!editing) return;
+    if (!editing || editing.activityCount > 0) return;
     deleting = true;
-    error = "";
+    formError = "";
     try {
       await api.deleteSemester(editing.id);
       await semesters.refresh();
+      confirmingDelete = false;
       formOpen = false;
     } catch (cause) {
-      error = errorMessage(cause);
+      formError = errorMessage(cause);
     } finally {
       deleting = false;
     }
@@ -108,13 +136,16 @@
 
   async function assignExisting(event: SubmitEvent) {
     event.preventDefault();
-    if (!migrationName.trim()) return;
+    if (!migrationName.trim()) {
+      migrationError = "Give this semester a name.";
+      return;
+    }
     saving = true;
-    error = "";
+    migrationError = "";
     try {
       await semesters.assignOrphans(migrationName.trim());
     } catch (cause) {
-      error = errorMessage(cause);
+      migrationError = errorMessage(cause);
     } finally {
       saving = false;
     }
@@ -131,34 +162,79 @@
     open = false;
     if (hadFocus) trigger?.focus();
   }
+
+  function onPopoverKeyDown(event: KeyboardEvent) {
+    if (
+      event.key !== "ArrowDown" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    const options = optionButtons();
+    if (options.length === 0) return;
+    event.preventDefault();
+    const active = document.activeElement as HTMLElement | null;
+    const currentIndex = options.findIndex(
+      (btn) =>
+        btn === active ||
+        (btn.parentElement?.classList.contains("item") === true &&
+          btn.parentElement.contains(active)),
+    );
+    if (event.key === "Home") {
+      options[0].focus();
+    } else if (event.key === "End") {
+      options[options.length - 1].focus();
+    } else if (event.key === "ArrowDown") {
+      const next = currentIndex < 0 ? 0 : (currentIndex + 1) % options.length;
+      options[next].focus();
+    } else {
+      const prev =
+        currentIndex <= 0 ? options.length - 1 : currentIndex - 1;
+      options[prev].focus();
+    }
+  }
 </script>
 
 <svelte:window onclick={outside} {onkeydown} />
 
 <div class="picker" bind:this={menu}>
   <Tooltip
+    disabled={open}
     text={semesters.selectedId === null
       ? "All semesters is for browsing Activities. Choose one Semester to use Reports."
-      : "The selected Semester scopes both Activities and Reports."}
+      : "The selected Semester scopes Activities and Reports."}
   >
     <button
       bind:this={trigger}
       type="button"
       class="trigger"
-      aria-haspopup="listbox"
+      aria-haspopup="dialog"
       aria-expanded={open}
+      aria-label={`Semester: ${semesters.label}`}
       onclick={toggle}
     >
-      <span>{semesters.label}</span>
+      <span class="trigger-label">{semesters.label}</span>
       <span class="chevron" aria-hidden="true">▾</span>
     </button>
   </Tooltip>
 
   {#if open}
-    <div class="menu" role="listbox">
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="menu"
+      role="dialog"
+      aria-label="Choose semester"
+      tabindex="-1"
+      bind:this={popover}
+      onkeydown={onPopoverKeyDown}
+    >
       <button
         type="button"
+        data-semester-option
         class:selected={semesters.selectedId === null}
+        aria-current={semesters.selectedId === null ? "true" : undefined}
         onclick={() => choose(null)}
       >
         All semesters
@@ -167,11 +243,15 @@
         <div class="item">
           <button
             type="button"
+            data-semester-option
             class:selected={semesters.selectedId === semester.id}
+            aria-current={semesters.selectedId === semester.id
+              ? "true"
+              : undefined}
             onclick={() => choose(semester.id)}
           >
-            <span>{semester.name}</span>
-            <small>
+            <span class="item-name">{semester.name}</span>
+            <small class="tabular-nums">
               {semester.activityCount}
               {semester.activityCount === 1 ? "activity" : "activities"}
             </small>
@@ -198,45 +278,95 @@
 {#if formOpen}
   <Modal
     title={editing ? "Edit semester" : "New semester"}
+    dismissible={!formBusy}
     onclose={() => (formOpen = false)}
   >
-    <form onsubmit={save}>
+    <form onsubmit={save} novalidate>
       <label class="field">
         <span>Name</span>
-        <input bind:value={name} placeholder="Spring 2026" />
+        <input
+          bind:value={name}
+          placeholder="Spring 2026"
+          disabled={formBusy}
+          oninput={() => {
+            if (formError) formError = "";
+          }}
+        />
       </label>
 
       <div class="dates">
         <label class="field">
           <span>Starts (optional)</span>
-          <input type="date" bind:value={startDate} />
+          <input type="date" bind:value={startDate} disabled={formBusy} />
         </label>
         <label class="field">
           <span>Ends (optional)</span>
-          <input type="date" bind:value={endDate} />
+          <input
+            type="date"
+            bind:value={endDate}
+            min={startDate || undefined}
+            disabled={formBusy}
+          />
         </label>
       </div>
 
-      {#if error}
-        <p class="banner-error">{error}</p>
+      {#if formError}
+        <p class="banner-error" role="alert">{formError}</p>
+      {/if}
+
+      {#if editing && confirmingDelete}
+        <div class="delete-confirm" role="alert">
+          <span>Delete {editing.name}?</span>
+          <div class="confirm-buttons">
+            <button
+              type="button"
+              class="btn small"
+              disabled={formBusy}
+              onclick={() => (confirmingDelete = false)}
+            >
+              Keep
+            </button>
+            <button
+              type="button"
+              class="btn small danger-solid"
+              disabled={formBusy}
+              onclick={remove}
+            >
+              {deleting ? "Deleting…" : "Confirm delete"}
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if editing && editing.activityCount > 0}
+        <p class="muted delete-hint">
+          Move or delete its {editing.activityCount}
+          {editing.activityCount === 1 ? "activity" : "activities"} before
+          deleting this semester.
+        </p>
       {/if}
 
       <div class="actions">
-        {#if editing}
+        {#if editing && !confirmingDelete}
           <button
             type="button"
             class="btn danger"
-            onclick={remove}
-            disabled={deleting}
+            onclick={() => (confirmingDelete = true)}
+            disabled={formBusy || editing.activityCount > 0}
           >
-            {deleting ? "Deleting…" : "Delete"}
+            Delete
           </button>
         {/if}
         <span class="spacer"></span>
-        <button type="button" class="btn" onclick={() => (formOpen = false)}>
+        <button
+          type="button"
+          class="btn"
+          disabled={formBusy}
+          onclick={() => (formOpen = false)}
+        >
           Cancel
         </button>
-        <button type="submit" class="btn primary" disabled={saving}>
+        <button type="submit" class="btn primary" disabled={formBusy}>
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
@@ -253,11 +383,17 @@
       </p>
       <label class="field">
         <span>Semester</span>
-        <input bind:value={migrationName} />
+        <input
+          bind:value={migrationName}
+          disabled={saving}
+          oninput={() => {
+            if (migrationError) migrationError = "";
+          }}
+        />
       </label>
 
-      {#if error}
-        <p class="banner-error">{error}</p>
+      {#if migrationError}
+        <p class="banner-error" role="alert">{migrationError}</p>
       {/if}
 
       <div class="actions">
@@ -278,30 +414,46 @@
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    background: transparent;
-    border: 1px solid var(--line);
+    background: var(--surface);
+    border: 1px solid var(--border-control);
     border-radius: 999px;
     padding: 0.3rem 0.7rem;
     font-size: 0.84rem;
     font-weight: 600;
     color: var(--muted);
     cursor: pointer;
+    transition:
+      background var(--motion-fast) var(--ease),
+      color var(--motion-fast) var(--ease),
+      border-color var(--motion-fast) var(--ease);
   }
 
   .trigger:hover {
     color: var(--ink);
-    background: rgba(34, 38, 31, 0.05);
+    background: var(--surface-2);
+    border-color: var(--ink);
+  }
+
+  .trigger-label {
+    max-width: 11rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .chevron {
     font-size: 0.7rem;
+    flex: none;
   }
 
   .menu {
     position: absolute;
     right: 0;
     top: calc(100% + 0.4rem);
-    min-width: 230px;
+    min-width: 240px;
+    max-width: 300px;
+    max-height: min(360px, 60vh);
+    overflow-y: auto;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 12px;
@@ -313,12 +465,15 @@
     z-index: 20;
   }
 
+  .menu:focus {
+    outline: none;
+  }
+
   .menu button {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    width: 100%;
     text-align: left;
     background: transparent;
     border: none;
@@ -326,6 +481,19 @@
     padding: 0.42rem 0.55rem;
     font-size: 0.86rem;
     cursor: pointer;
+  }
+
+  .menu > button,
+  .item > button:first-child {
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .item-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .menu button:hover {
@@ -343,17 +511,14 @@
     gap: 0.1rem;
   }
 
-  .item > button:first-child {
-    flex: 1;
-  }
-
   .edit {
-    width: auto !important;
+    flex: none;
     color: var(--muted);
     font-size: 0.8rem;
   }
 
   .menu small {
+    flex: none;
     color: var(--muted);
     font-weight: 500;
     font-size: 0.72rem;
@@ -374,6 +539,33 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 0.75rem;
+  }
+
+  .delete-confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.65rem 0.8rem;
+    margin-top: 0.75rem;
+    border-radius: 10px;
+    border: 1px solid var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 0.86rem;
+    font-weight: 600;
+  }
+
+  .confirm-buttons {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .delete-hint {
+    margin: 0.5rem 0 0;
+    font-size: 0.8rem;
   }
 
   .actions {

@@ -5,6 +5,12 @@
   let id = $derived(Number(page.params.id));
 </script>
 
+<svelte:head>
+  {#if !(Number.isFinite(id) && id > 0)}
+    <title>Activity — Photo Coverage</title>
+  {/if}
+</svelte:head>
+
 {#if Number.isFinite(id) && id > 0}
   {#key id}
     <ActivityPane activityId={id} />

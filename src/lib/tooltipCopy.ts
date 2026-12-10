@@ -5,7 +5,7 @@ export const REPORT_CATEGORY_TOOLTIP =
   "A Ready report uses activities from two different Categories.";
 
 export const NO_REPORT_CATEGORY_TOOLTIP =
-  "This activity does not appear in Reports until it has a Report Category.";
+  "Uncategorised activities do not appear in Reports. Choose a Category to include it.";
 
 const MAX_VISIBLE_NAMES = 8;
 

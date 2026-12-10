@@ -11,6 +11,7 @@ const rejectFaceMock = vi.fn<
 >();
 const dismissFaceMock = vi.fn<(faceId: number) => Promise<void>>();
 const undoFaceTagsMock = vi.fn<(activityId: number) => Promise<void>>();
+const startFaceAnalysisMock = vi.fn<(activityId: number) => Promise<unknown>>();
 const copyPhotoToClipboardMock = vi.fn<(path: string) => Promise<void>>();
 const revealItemInDirMock = vi.fn<(path: string) => Promise<void>>();
 
@@ -25,6 +26,7 @@ vi.mock("$lib/api", () => ({
     rejectFace: (...args: [number, number]) => rejectFaceMock(...args),
     dismissFace: (...args: [number]) => dismissFaceMock(...args),
     undoFaceTags: (...args: [number]) => undoFaceTagsMock(...args),
+    startFaceAnalysis: (...args: [number]) => startFaceAnalysisMock(...args),
     copyPhotoToClipboard: (...args: [string]) =>
       copyPhotoToClipboardMock(...args),
   },
@@ -84,6 +86,7 @@ beforeEach(() => {
   rejectFaceMock.mockReset().mockResolvedValue(undefined);
   dismissFaceMock.mockReset().mockResolvedValue(undefined);
   undoFaceTagsMock.mockReset().mockResolvedValue(undefined);
+  startFaceAnalysisMock.mockReset().mockResolvedValue(undefined);
   copyPhotoToClipboardMock.mockReset().mockResolvedValue(undefined);
   revealItemInDirMock.mockReset().mockResolvedValue(undefined);
 });
@@ -247,5 +250,106 @@ describe("FaceTray", () => {
 
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("uses Review queue heading, shows Needs re-scan action, and hides Undo footer when 0 face tags exist", async () => {
+    const faces = makeFaces([]);
+    faces.job.needsRescan = true;
+
+    render(FaceTray, {
+      activityId: 1,
+      faces,
+      photos: [makePhoto(10)],
+      onchanged: vi.fn(),
+      onshow: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole("heading", { level: 3, name: "Review queue" }),
+    ).toBeTruthy();
+    expect(screen.getByText(/Needs re-scan/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Undo all face tags/i }),
+    ).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Re-scan" }));
+    expect(startFaceAnalysisMock).toHaveBeenCalledWith(1);
+  });
+
+  it("labels Reject buttons with student names, supports Skip for now, and disarms destructive triggers on Cancel or Escape", async () => {
+    const photo1 = makePhoto(10);
+    photo1.tagSources = { 101: "face chip" };
+    const photo2 = makePhoto(11);
+    const faces: FaceActivity = {
+      job: {
+        status: "done",
+        analysed: 2,
+        total: 2,
+        unreadable: 0,
+        message: null,
+        consentedChildren: 3,
+        needsRescan: false,
+      },
+      suggestions: [],
+      queue: [
+        {
+          faceId: 501,
+          photoId: 10,
+          box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+          candidates: [CANDIDATES[0]],
+        },
+        {
+          faceId: 502,
+          photoId: 11,
+          box: { x: 0.2, y: 0.2, w: 0.2, h: 0.2 },
+          candidates: [CANDIDATES[1]],
+        },
+      ],
+    };
+
+    render(FaceTray, {
+      activityId: 1,
+      faces,
+      photos: [photo1, photo2],
+      onchanged: vi.fn(),
+      onshow: vi.fn(),
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Tag as Ava Chen" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Reject Ava Chen" }),
+    ).toBeTruthy();
+
+    // Arm "Not on this roster" and disarm via Escape
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Not on this roster" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Yes, no one on this roster" }),
+    ).toBeTruthy();
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen.getByRole("button", { name: "Not on this roster" }),
+    ).toBeTruthy();
+
+    // Skip moves face 501 behind face 502
+    await fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(
+      screen.getByRole("button", { name: "Tag as Ben Ortiz" }),
+    ).toBeTruthy();
+
+    // Undo footer is shown because 1 face tag exists, and Cancel disarms it
+    await fireEvent.click(
+      screen.getByRole("button", { name: "Undo all face tags in this activity" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Remove 1 face tag" }),
+    ).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByRole("button", { name: "Undo all face tags in this activity" }),
+    ).toBeTruthy();
   });
 });

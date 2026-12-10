@@ -8,19 +8,29 @@ import {
 class UnassignedStore {
   photos = $state<UnassignedPhoto[]>([]);
   loading = $state(false);
+  hasLoaded = $state(false);
   error = $state("");
+
+  private loadGeneration = 0;
 
   count = $derived(this.photos.length);
 
   async load(): Promise<void> {
-    this.loading = this.photos.length === 0;
+    const gen = ++this.loadGeneration;
+    this.loading = !this.hasLoaded;
     this.error = "";
     try {
-      this.photos = await api.listUnassignedPhotos();
+      const next = await api.listUnassignedPhotos();
+      if (gen !== this.loadGeneration) return;
+      this.photos = next;
+      this.hasLoaded = true;
     } catch (cause) {
+      if (gen !== this.loadGeneration) return;
       this.error = errorMessage(cause);
     } finally {
-      this.loading = false;
+      if (gen === this.loadGeneration) {
+        this.loading = false;
+      }
     }
   }
 
@@ -32,7 +42,12 @@ class UnassignedStore {
     this.error = "";
     try {
       const assigned = await api.assignPhotosToActivity(photoIds, activityId);
-      this.photos = await api.listUnassignedPhotos();
+      const gen = ++this.loadGeneration;
+      const next = await api.listUnassignedPhotos();
+      if (gen === this.loadGeneration) {
+        this.photos = next;
+        this.hasLoaded = true;
+      }
       return assigned;
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -59,7 +74,12 @@ class UnassignedStore {
     this.error = "";
     try {
       const trashed = await api.trashPhotos(photoIds);
-      this.photos = await api.listUnassignedPhotos();
+      const gen = ++this.loadGeneration;
+      const next = await api.listUnassignedPhotos();
+      if (gen === this.loadGeneration) {
+        this.photos = next;
+        this.hasLoaded = true;
+      }
       return trashed;
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -67,9 +87,15 @@ class UnassignedStore {
     }
   }
 
+  dismissError() {
+    this.error = "";
+  }
+
   reset() {
+    this.loadGeneration += 1;
     this.photos = [];
     this.loading = false;
+    this.hasLoaded = false;
     this.error = "";
   }
 }

@@ -9,22 +9,32 @@ export interface InboxImportToast {
 class InboxStore {
   items = $state<InboxItem[]>([]);
   loading = $state(false);
+  hasLoaded = $state(false);
   importing = $state(false);
   trashingOriginals = $state(false);
   error = $state("");
   importToast = $state<InboxImportToast | null>(null);
 
+  private loadGeneration = 0;
+
   count = $derived(this.items.length);
 
   async load(): Promise<void> {
-    this.loading = this.items.length === 0;
+    const gen = ++this.loadGeneration;
+    this.loading = !this.hasLoaded;
     this.error = "";
     try {
-      this.items = await api.listInbox();
+      const next = await api.listInbox();
+      if (gen !== this.loadGeneration) return;
+      this.items = next;
+      this.hasLoaded = true;
     } catch (cause) {
+      if (gen !== this.loadGeneration) return;
       this.error = errorMessage(cause);
     } finally {
-      this.loading = false;
+      if (gen === this.loadGeneration) {
+        this.loading = false;
+      }
     }
   }
 
@@ -34,10 +44,19 @@ class InboxStore {
     this.error = "";
     try {
       const summary = await api.importToInbox(paths);
-      this.items = await api.listInbox();
+      const gen = ++this.loadGeneration;
+      const next = await api.listInbox();
+      if (gen === this.loadGeneration) {
+        this.items = next;
+        this.hasLoaded = true;
+      }
+      const existingOriginals = this.importToast?.verifiedOriginals ?? [];
+      const mergedOriginals = Array.from(
+        new Set([...existingOriginals, ...summary.verifiedOriginals]),
+      );
       this.importToast = {
         message: formatImportToast(summary),
-        verifiedOriginals: summary.verifiedOriginals,
+        verifiedOriginals: mergedOriginals,
       };
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -72,7 +91,12 @@ class InboxStore {
     this.error = "";
     try {
       const outcome = await api.triageInboxToActivity(relativePaths, activityId);
-      this.items = await api.listInbox();
+      const gen = ++this.loadGeneration;
+      const next = await api.listInbox();
+      if (gen === this.loadGeneration) {
+        this.items = next;
+        this.hasLoaded = true;
+      }
       return outcome;
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -87,7 +111,12 @@ class InboxStore {
     this.error = "";
     try {
       const outcome = await api.triageInboxToUnassigned(relativePaths);
-      this.items = await api.listInbox();
+      const gen = ++this.loadGeneration;
+      const next = await api.listInbox();
+      if (gen === this.loadGeneration) {
+        this.items = next;
+        this.hasLoaded = true;
+      }
       return outcome;
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -100,7 +129,12 @@ class InboxStore {
     this.error = "";
     try {
       await api.trashInboxItems(relativePaths);
-      this.items = await api.listInbox();
+      const gen = ++this.loadGeneration;
+      const next = await api.listInbox();
+      if (gen === this.loadGeneration) {
+        this.items = next;
+        this.hasLoaded = true;
+      }
       return true;
     } catch (cause) {
       this.error = errorMessage(cause);
@@ -117,8 +151,10 @@ class InboxStore {
   }
 
   reset() {
+    this.loadGeneration += 1;
     this.items = [];
     this.loading = false;
+    this.hasLoaded = false;
     this.importing = false;
     this.trashingOriginals = false;
     this.error = "";

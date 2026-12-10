@@ -23,9 +23,11 @@ export class ActivityStore {
   addError = $state("");
   notice = $state("");
   exportNotice = $state("");
+  lastExportPath = $state<string | null>(null);
   exportError = $state("");
   importToast = $state("");
   importOriginals = $state<string[]>([]);
+  importing = $state(false);
   trashingOriginals = $state(false);
   onlyMissing = $state(false);
   applyingTags = $state(false);
@@ -35,6 +37,7 @@ export class ActivityStore {
   #activityId: number;
   #opened = false;
   #disposed = false;
+  #loadSeq = 0;
   #kickoffTimer: ReturnType<typeof setTimeout> | null = null;
   #faceTimer: ReturnType<typeof setTimeout> | null = null;
   #countRose: ((studentId: number) => void) | null = null;
@@ -89,8 +92,10 @@ export class ActivityStore {
   }
 
   async load(): Promise<void> {
+    const seq = ++this.#loadSeq;
     try {
       const data = await api.getActivity(this.#activityId);
+      if (this.#disposed || seq !== this.#loadSeq) return;
       this.detail = data;
       this.error = "";
       api.setLastActivityId(this.#activityId).catch(() => {});
@@ -103,12 +108,16 @@ export class ActivityStore {
           this.#kickoffTimer = null;
           void this.beginFaceWork();
         }, ANALYSIS_KICKOFF_MS);
+      } else if (data.faces.job.status === "running" && !this.#faceTimer) {
+        this.#scheduleFacePoll();
       }
     } catch (cause) {
-      this.detail = null;
+      if (this.#disposed || seq !== this.#loadSeq) return;
       this.error = errorMessage(cause);
     } finally {
-      this.loading = false;
+      if (seq === this.#loadSeq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -152,12 +161,19 @@ export class ActivityStore {
   async exportCoverage(): Promise<void> {
     if (!this.detail) return;
     this.exportNotice = "";
+    this.lastExportPath = null;
     this.exportError = "";
-    const destination = await save({
-      title: "Save coverage as CSV",
-      defaultPath: `${this.detail.exportName} coverage.csv`,
-      filters: [{ name: "CSV", extensions: ["csv"] }],
-    });
+    let destination: string | null;
+    try {
+      destination = await save({
+        title: "Save coverage as CSV",
+        defaultPath: `${this.detail.exportName} coverage.csv`,
+        filters: [{ name: "CSV", extensions: ["csv"] }],
+      });
+    } catch (cause) {
+      this.exportError = errorMessage(cause);
+      return;
+    }
     if (typeof destination !== "string") return;
 
     this.exporting = true;
@@ -166,6 +182,7 @@ export class ActivityStore {
       this.exportNotice = `Exported coverage for ${rows} ${
         rows === 1 ? "student" : "students"
       }.`;
+      this.lastExportPath = destination;
     } catch (cause) {
       this.exportError = errorMessage(cause);
     } finally {
@@ -173,18 +190,26 @@ export class ActivityStore {
     }
   }
 
+  dismissExportNotice(): void {
+    this.exportNotice = "";
+    this.lastExportPath = null;
+  }
+
   async addPhotos(paths: string[]): Promise<void> {
     this.addError = "";
+    this.importing = true;
     try {
       const outcome = await api.addPhotos(this.#activityId, paths);
       if (this.detail) this.detail.photos = outcome.photos;
       this.importToast = formatImportToast(outcome);
       this.importOriginals = outcome.verifiedOriginals;
       if (outcome.added > 0) {
-        void this.beginFaceWork();
+        void this.beginFaceWork(true);
       }
     } catch (cause) {
       this.addError = errorMessage(cause);
+    } finally {
+      this.importing = false;
     }
   }
 
@@ -208,7 +233,7 @@ export class ActivityStore {
     }
   }
 
-  async beginFaceWork(): Promise<void> {
+  async beginFaceWork(force = false): Promise<void> {
     if (this.#disposed) return;
     if (!this.detail || this.detail.faces.job.consentedChildren === 0) return;
     const job = this.detail.faces.job;
@@ -216,17 +241,18 @@ export class ActivityStore {
       this.#scheduleFacePoll();
       return;
     }
-    // Compare with the photos on screen, not the stored totals: a job that
-    // finished before photos were dropped in has to start again.
-    if (job.status === "done" && job.analysed >= job.total) {
+    // Trust the derived job payload per ADR 0006; addPhotos() passes force = true
+    // when new photos arrive so analysis starts immediately without reloading.
+    if (!force && job.status === "done" && job.analysed >= job.total) {
       return;
     }
     try {
       const updated = await api.startFaceAnalysis(this.#activityId);
-      if (!this.detail) return;
+      if (this.#disposed || !this.detail) return;
       this.detail.faces.job = updated;
       if (updated.status === "running") this.#scheduleFacePoll();
     } catch (cause) {
+      if (this.#disposed) return;
       this.error = errorMessage(cause);
     }
   }
@@ -265,15 +291,15 @@ export class ActivityStore {
   }
 
   async #pollFaces(): Promise<void> {
-    if (!this.detail) return;
+    if (this.#disposed || !this.detail) return;
     try {
       const faces = await api.getFaceActivity(this.#activityId);
-      if (!this.detail) return;
+      if (this.#disposed || !this.detail) return;
       this.detail.faces = faces;
       if (faces.job.status === "running") {
         this.#scheduleFacePoll();
       } else {
-        this.detail = await api.getActivity(this.#activityId);
+        await this.load();
       }
     } catch {
       // The next reload or visit will pick the job up again.

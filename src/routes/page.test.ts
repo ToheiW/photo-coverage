@@ -150,4 +150,56 @@ describe("Start page", () => {
     });
     expect(consumeLaunchActivityId()).toBeNull();
   });
+
+  it("shows Vault-accurate copy, prioritizes Add student when 0 students exist, and flips primary to New activity once students exist", async () => {
+    mocks.listActivities.mockResolvedValue([]);
+    mocks.listStudents.mockResolvedValue([]);
+
+    render(StartPage);
+
+    await screen.findByText("Know who you still need photos of.");
+    expect(
+      screen.getByText(/copied safely into your Vault/i),
+    ).toBeTruthy();
+    expect(screen.queryByText(/wherever they already live/i)).toBeNull();
+    expect(screen.getByRole("link", { name: "Open Inbox" })).toBeTruthy();
+
+    const addStudentBtn = screen.getByRole("button", { name: "Add student" });
+    const newActivityBtn = screen.getByRole("button", { name: "New activity" });
+    expect(addStudentBtn.classList.contains("primary")).toBe(true);
+    expect(newActivityBtn.classList.contains("primary")).toBe(false);
+
+    cleanup();
+    mocks.listStudents.mockResolvedValue([
+      { id: 1, name: "Ada", picturePath: null, active: true },
+    ]);
+
+    render(StartPage);
+    await screen.findByText("1 student ready.");
+    expect(
+      screen.getByRole("button", { name: "Add student" }).classList.contains("primary"),
+    ).toBe(false);
+    expect(
+      screen.getByRole("button", { name: "New activity" }).classList.contains("primary"),
+    ).toBe(true);
+  });
+
+  it("renders a dedicated error state with Retry when boot fails", async () => {
+    mocks.listActivities.mockRejectedValueOnce(new Error("Vault busy"));
+
+    render(StartPage);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Vault busy");
+    expect(screen.queryByText("Add your students")).toBeNull();
+
+    mocks.listActivities.mockResolvedValueOnce([]);
+    mocks.listStudents.mockResolvedValueOnce([]);
+    const retryBtn = screen.getByRole("button", { name: "Retry" });
+    retryBtn.click();
+
+    expect(
+      await screen.findByText("Know who you still need photos of."),
+    ).toBeTruthy();
+  });
 });

@@ -84,7 +84,7 @@ afterEach(() => {
 });
 
 describe("ReportRow", () => {
-  it("toggles Report selection on thumbnail click, and opens the lightbox via zoom icon or Space where selection toggling works", async () => {
+  it("toggles Report selection on thumbnail click with aria-pressed, and opens lightbox via zoom icon or I key (not Space)", async () => {
     let photos = [
       makePhoto(101, "img1.jpg", { selected: false }),
       makePhoto(102, "img2.jpg", { selected: false }),
@@ -120,22 +120,42 @@ describe("ReportRow", () => {
       onchanged,
     });
 
+    // Collapsed row shows "No selections" gap badge (RP-5) and Done is disabled (RP-4)
+    expect(screen.getByText("No selections")).toBeTruthy();
+    const doneCheckbox = screen.getByRole("checkbox", { name: /done/i }) as HTMLInputElement;
+    expect(doneCheckbox.disabled).toBe(true);
+
     // Expand student row
-    await fireEvent.click(screen.getByRole("button", { name: /ada lovelace/i }));
+    const toggleBtn = screen.getByRole("button", { name: /ada lovelace/i });
+    expect(toggleBtn.getAttribute("aria-controls")).toBe("report-row-body-1");
+    await fireEvent.click(toggleBtn);
     const thumb1 = await screen.findByTitle("img1.jpg");
+    expect(thumb1.getAttribute("aria-pressed")).toBe("false");
+
+    // Sort by is hidden when only 1 activity exists (RP-20)
+    expect(screen.queryByLabelText(/sort by/i)).toBeNull();
 
     // Clicking thumbnail directly toggles Report selection
     await fireEvent.click(thumb1);
     expect(selectReportPhotoMock).toHaveBeenCalledWith(1, 101);
     expect(screen.queryByRole("dialog", { name: /photo viewer/i })).toBeNull();
 
-    // Clicking hover/focus-within zoom button opens lightbox without toggling selection
+    // Pressing Space on a focused thumbnail does NOT hijack Space to open lightbox (RP-6)
+    thumb1.focus();
+    await fireEvent.keyDown(thumb1, { key: " " });
+    expect(screen.queryByRole("dialog", { name: /photo viewer/i })).toBeNull();
+
+    // Clicking zoom button opens lightbox with student/activity subtitle (RP-2)
     selectReportPhotoMock.mockClear();
     const zoomBtn = screen.getByRole("button", { name: /inspect img2\.jpg/i });
     await fireEvent.click(zoomBtn);
     expect(selectReportPhotoMock).not.toHaveBeenCalled();
 
     const lightbox = screen.getByRole("dialog", { name: /photo viewer: img2\.jpg/i });
+    expect(
+      within(lightbox).getByText(/Ada Lovelace · Watercolour Landscapes \(1 selected\)/),
+    ).toBeTruthy();
+
     const selectBtn = within(lightbox).getByRole("button", { name: /^select$/i });
     await fireEvent.click(selectBtn);
     expect(selectReportPhotoMock).toHaveBeenCalledWith(1, 102);
@@ -147,14 +167,14 @@ describe("ReportRow", () => {
     await fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /photo viewer/i })).toBeNull();
 
-    // Pressing Space on a focused thumbnail opens the lightbox at that photo
+    // Pressing I on a focused thumbnail opens the lightbox at that photo (RP-6)
     thumb1.focus();
-    await fireEvent.keyDown(thumb1, { key: " " });
-    const lightboxFromSpace = screen.getByRole("dialog", {
+    await fireEvent.keyDown(thumb1, { key: "i" });
+    const lightboxFromI = screen.getByRole("dialog", {
       name: /photo viewer: img1\.jpg/i,
     });
     expect(
-      within(lightboxFromSpace).getByRole("button", { name: /selected ✓/i }),
+      within(lightboxFromI).getByRole("button", { name: /selected ✓/i }),
     ).toBeTruthy();
 
     // Pressing Space inside the lightbox toggles selection (unselects img1.jpg)
@@ -162,12 +182,64 @@ describe("ReportRow", () => {
     expect(unselectReportPhotoMock).toHaveBeenCalledWith(1, 101);
   });
 
-  it("triggers the fourth-photo confirmation modal when selecting a 4th photo inside the lightbox", async () => {
+  it("surfaces selection refusal errors inside PhotoLightbox and inline on the activity (RP-2, RP-3)", async () => {
+    listReportPhotosMock.mockResolvedValue([
+      {
+        activityId: 20,
+        name: "Clay Pottery",
+        date: "2026-03-12",
+        categoryId: 3,
+        categoryName: "Art",
+        photos: [makePhoto(201, "clay1.jpg", { selected: false })],
+      },
+    ]);
+    selectReportPhotoMock.mockRejectedValue(
+      new Error('You already have Art, "Watercolour Landscapes". Reports need two different categories.'),
+    );
+
+    render(ReportRow, {
+      student: makeStudent({
+        activities: [
+          {
+            activityId: 10,
+            name: "Watercolour Landscapes",
+            categoryId: 3,
+            categoryName: "Art",
+            photoCount: 2,
+          },
+        ],
+      }),
+      semesterId: 1,
+      activityUseCounts: new Map(),
+      activitySort: "least-used",
+      onchanged: vi.fn().mockResolvedValue(undefined),
+    });
+
+    // Collapsed 1-activity row shows "Needs 1 more activity" (RP-5)
+    expect(screen.getByText("Needs 1 more activity")).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: /ada lovelace/i }));
+    await screen.findByTitle("clay1.jpg");
+
+    // Ineligible category badge is shown proactively (RP-3)
+    expect(screen.getByText("Category used by “Watercolour Landscapes”")).toBeTruthy();
+
+    // Open lightbox and attempt to select -> error renders inside lightbox (RP-2)
+    await fireEvent.click(screen.getByRole("button", { name: /inspect clay1\.jpg/i }));
+    const lightbox = screen.getByRole("dialog", { name: /photo viewer: clay1\.jpg/i });
+    await fireEvent.click(within(lightbox).getByRole("button", { name: /^select$/i }));
+
+    const alert = await within(lightbox).findByRole("alert");
+    expect(alert.textContent).toContain("Reports need two different categories.");
+  });
+
+  it("shows dynamic ordinal confirmation copy for 4th and 5th photos (RP-14)", async () => {
     let photos = [
       makePhoto(101, "img1.jpg", { selected: true }),
       makePhoto(102, "img2.jpg", { selected: true }),
       makePhoto(103, "img3.jpg", { selected: true }),
       makePhoto(104, "img4.jpg", { selected: false }),
+      makePhoto(105, "img5.jpg", { selected: false }),
     ];
 
     listReportPhotosMock.mockImplementation(async () => [
@@ -217,8 +289,8 @@ describe("ReportRow", () => {
     const confirmDialog = screen.getByRole("dialog", {
       name: /more than three photos/i,
     });
-    const dialogs = screen.getAllByRole("dialog");
-    expect(dialogs[dialogs.length - 1]).toBe(confirmDialog);
+    expect(confirmDialog.textContent).toContain("Add photo #4?");
+    expect(confirmDialog.textContent).toContain("not Ready");
 
     // Escape closes only the confirmation modal, keeping the lightbox open
     await fireEvent.keyDown(window, { key: "Escape" });
@@ -229,7 +301,7 @@ describe("ReportRow", () => {
       screen.getByRole("dialog", { name: /photo viewer: img4\.jpg/i }),
     ).toBeTruthy();
 
-    // Trigger again and confirm adding the fourth photo
+    // Trigger again and confirm adding photo #4
     await fireEvent.click(
       within(lightbox).getByRole("button", { name: /^select$/i }),
     );
@@ -237,10 +309,135 @@ describe("ReportRow", () => {
       name: /more than three photos/i,
     });
     await fireEvent.click(
-      within(confirmAgain).getByRole("button", { name: /add the fourth/i }),
+      within(confirmAgain).getByRole("button", { name: /add photo #4/i }),
     );
-
     expect(selectReportPhotoMock).toHaveBeenCalledWith(1, 104, true);
     await within(lightbox).findByRole("button", { name: /selected ✓/i });
+
+    // Close lightbox and select 5th photo -> shows "Add photo #5?"
+    await fireEvent.keyDown(window, { key: "Escape" });
+    await fireEvent.click(screen.getByTitle("img5.jpg"));
+    const fifthDialog = screen.getByRole("dialog", {
+      name: /more than three photos/i,
+    });
+    const fifthText = fifthDialog.textContent?.replace(/\s+/g, " ") ?? "";
+    expect(fifthText).toContain("already has 4 selected photos");
+    expect(fifthText).toContain("Add photo #5?");
+    await fireEvent.click(
+      within(fifthDialog).getByRole("button", { name: /add photo #5/i }),
+    );
+    expect(selectReportPhotoMock).toHaveBeenCalledWith(1, 105, true);
+  });
+
+  it("guards marking Done on non-Ready reports with confirmation, and disables missing-file selection (RP-4, RP-6, RP-20)", async () => {
+    listReportPhotosMock.mockResolvedValue([
+      {
+        activityId: 10,
+        name: "Watercolour Landscapes",
+        date: "2026-03-10",
+        categoryId: 3,
+        categoryName: "Art",
+        photos: [
+          makePhoto(101, "missing.jpg", { exists: false, selected: false }),
+          makePhoto(102, "untagged.jpg", { tagged: false, selected: false }),
+        ],
+      },
+      {
+        activityId: 11,
+        name: "Reading Circle",
+        date: "2026-03-11",
+        categoryId: 1,
+        categoryName: "English",
+        photos: [makePhoto(103, "read1.jpg")],
+      },
+    ]);
+
+    const onchanged = vi.fn().mockResolvedValue(undefined);
+    render(ReportRow, {
+      student: makeStudent({
+        ready: false,
+        activities: [
+          {
+            activityId: 10,
+            name: "Watercolour Landscapes",
+            categoryId: 3,
+            categoryName: "Art",
+            photoCount: 1,
+          },
+        ],
+      }),
+      semesterId: 1,
+      activityUseCounts: new Map([[10, 2]]),
+      activitySort: "least-used",
+      onchanged,
+    });
+
+    // Ticking Done on a non-Ready student with 1 activity opens confirmation modal
+    const doneCheckbox = screen.getByRole("checkbox", { name: /done/i }) as HTMLInputElement;
+    expect(doneCheckbox.disabled).toBe(false);
+    await fireEvent.click(doneCheckbox);
+    expect(setReportDoneMock).not.toHaveBeenCalled();
+
+    const confirmDialog = screen.getByRole("dialog", { name: /mark report as done/i });
+    await fireEvent.click(
+      within(confirmDialog).getByRole("button", { name: /mark done anyway/i }),
+    );
+    expect(setReportDoneMock).toHaveBeenCalledWith(1, 1, true);
+    expect(onchanged).toHaveBeenCalledTimes(1);
+
+    // Expand to check Sort by, untagged toggle, and missing-file tile
+    await fireEvent.click(screen.getByRole("button", { name: /ada lovelace/i }));
+    await screen.findByTitle("missing.jpg");
+
+    expect(screen.getByLabelText(/sort by/i)).toBeTruthy();
+    expect(screen.getByText("Used by 2 students")).toBeTruthy();
+
+    const missingBtn = screen.getByRole("button", {
+      name: /missing\.jpg — file missing from vault/i,
+    }) as HTMLButtonElement;
+    expect(missingBtn.disabled).toBe(true);
+
+    const untaggedToggle = screen.getByRole("button", { name: /show 1 untagged/i });
+    expect(untaggedToggle.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(untaggedToggle);
+    expect(untaggedToggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /hide untagged/i })).toBeTruthy();
+  });
+
+  it("resets expanded state when semesterId prop changes (RP-1)", async () => {
+    listReportPhotosMock.mockResolvedValue([
+      {
+        activityId: 10,
+        name: "Spring Painting",
+        date: "2026-03-10",
+        categoryId: 3,
+        categoryName: "Art",
+        photos: [makePhoto(101, "spring.jpg")],
+      },
+    ]);
+
+    const { rerender } = render(ReportRow, {
+      student: makeStudent(),
+      semesterId: 1,
+      activityUseCounts: new Map(),
+      activitySort: "least-used",
+      onchanged: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: /ada lovelace/i }));
+    await screen.findByTitle("spring.jpg");
+
+    await rerender({
+      student: makeStudent(),
+      semesterId: 2,
+      activityUseCounts: new Map(),
+      activitySort: "least-used",
+      onchanged: vi.fn().mockResolvedValue(undefined),
+    });
+
+    expect(screen.queryByTitle("spring.jpg")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /ada lovelace/i }).getAttribute("aria-expanded"),
+    ).toBe("false");
   });
 });

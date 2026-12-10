@@ -13,6 +13,8 @@
   let studentOpen = $state(false);
 
   async function boot() {
+    loading = true;
+    error = "";
     try {
       const [activities, last] = await Promise.all([
         api.listActivities(null),
@@ -36,24 +38,35 @@
 </script>
 
 {#if loading}
-  <p class="muted">Loading…</p>
+  <p class="muted" role="status">Loading…</p>
+{:else if error}
+  <div class="welcome">
+    <h1>Could not open Photo Coverage</h1>
+    <div class="error-block" role="alert">
+      <p class="banner-error">{error}</p>
+      <button class="btn primary" type="button" onclick={() => void boot()}>
+        Retry
+      </button>
+    </div>
+  </div>
 {:else}
   <div class="welcome">
-    <p class="eyebrow">Photo Coverage</p>
     <h1>Know who you still need photos of.</h1>
     <p class="lead">
-      Every activity keeps its own roster and a manual photo count per student,
-      so gaps are easy to spot. Photos themselves stay wherever they already
-      live on your Mac.
+      Every activity keeps its own Roster and a manual photo count per student,
+      so Coverage gaps are easy to spot. Photos you drop into the Inbox or add
+      to an activity are copied safely into your Vault.
     </p>
-
-    {#if error}
-      <p class="banner-error">{error}</p>
-    {/if}
 
     <div class="steps">
       <div class="card step">
-        <span class="num">1</span>
+        <span
+          class="num"
+          class:done={studentCount > 0}
+          aria-hidden="true"
+        >
+          {studentCount > 0 ? "✓" : "1"}
+        </span>
         <div>
           <h2>Add your students</h2>
           <p class="muted">
@@ -62,32 +75,51 @@
               : "Names and an optional picture. You can add more later."}
           </p>
         </div>
-        <button class="btn" type="button" onclick={() => (studentOpen = true)}>
+        <button
+          class="btn"
+          class:primary={studentCount === 0}
+          type="button"
+          onclick={() => (studentOpen = true)}
+        >
           Add student
         </button>
       </div>
 
       <div class="card step">
-        <span class="num">2</span>
+        <span class="num" aria-hidden="true">2</span>
         <div>
           <h2>Create an activity</h2>
           <p class="muted">
-            It starts with every active student on the roster; remove whoever
+            It starts with every active student on the Roster; remove whoever
             wasn't there.
           </p>
         </div>
         <button
-          class="btn primary"
+          class="btn"
+          class:primary={studentCount > 0}
           type="button"
           onclick={() => (activityOpen = true)}
         >
           New activity
         </button>
       </div>
+
+      <div class="card step">
+        <span class="num" aria-hidden="true">3</span>
+        <div>
+          <h2>Drop photos into the Inbox</h2>
+          <p class="muted">
+            Drop classroom photos onto this window or the Dock icon anytime,
+            then file them into activities when you're ready.
+          </p>
+        </div>
+        <a class="btn" href="/inbox">Open Inbox</a>
+      </div>
     </div>
 
     <p class="muted foot">
-      Looking for something? <a href="/activities">Browse activities</a> or
+      Looking for something? <a href="/activities">Browse activities</a>,
+      <a href="/inbox">open the Inbox</a>, or
       <a href="/students">browse students</a>.
     </p>
   </div>
@@ -119,19 +151,23 @@
     margin: 3rem auto 0;
   }
 
-  .eyebrow {
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: var(--accent);
-    margin: 0 0 0.4rem;
-  }
-
   .lead {
     color: var(--muted);
     font-size: 1.02rem;
-    margin: 0.4rem 0 1.6rem;
+    margin: 0.45rem 0 1.6rem;
+  }
+
+  .error-block {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.85rem;
+    margin-top: 1rem;
+  }
+
+  .error-block .banner-error {
+    width: 100%;
+    margin: 0;
   }
 
   .steps {
@@ -170,6 +206,11 @@
     align-items: center;
     justify-content: center;
     flex: none;
+  }
+
+  .num.done {
+    background: var(--accent);
+    color: #fff;
   }
 
   .foot {
