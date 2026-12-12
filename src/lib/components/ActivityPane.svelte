@@ -1125,6 +1125,7 @@
   }
 
   .count {
+    flex: none;
     width: 44px;
     padding: 0.2rem 0.1rem;
     text-align: center;

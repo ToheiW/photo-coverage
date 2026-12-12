@@ -78,9 +78,7 @@ textarea {
   color: inherit;
 }
 
-input:not([type="checkbox"]):not([type="radio"]),
-select,
-textarea {
+:where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   width: 100%;
   background: var(--surface);
   border: 1px solid var(--border-control);
